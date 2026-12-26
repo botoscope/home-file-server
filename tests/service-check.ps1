@@ -13,6 +13,7 @@
 #   reset      stop, delete the database and the log (back to first run), start
 #   uninstall  run "fserver uninstall" and show what is left
 #   install    run "fserver install" again
+#   network private | network public   change the category of the connected network
 #   quit       leave
 
 param(
@@ -25,6 +26,8 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $Service = 'fserver'
+# fserver prints UTF-8; without this its Russian messages reach the log garbled.
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 function Say([string]$Text) {
     "$(Get-Date -Format 'HH:mm:ss') $Text" | Out-File -FilePath $Log -Append -Encoding utf8
@@ -76,6 +79,14 @@ while ((Get-Date) -lt $deadline) {
     $word = (Get-Content $Command -Raw).Trim()
     Remove-Item $Command -Force
     switch ($word) {
+        { $_ -in 'network private', 'network public' } {
+            # Changes how Windows treats the connected network; the firewall
+            # rules of fserver apply to private networks only.
+            $category = if ($word -eq 'network private') { 'Private' } else { 'Public' }
+            Get-NetConnectionProfile | Where-Object { $_.IPv4Connectivity -ne 'Disconnected' } |
+                Set-NetConnectionProfile -NetworkCategory $category
+            Say "=== network category -> $((Get-NetConnectionProfile | ForEach-Object { "$($_.Name): $($_.NetworkCategory)" }) -join ', ')"
+        }
         'restart' {
             Restart-Service $Service
             [void](Wait-Running 20)
