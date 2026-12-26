@@ -2,7 +2,9 @@
 
 Give this text to the agent that will use the mailbox (as a system prompt, a skill or a note in its memory). Put your
 own address in place of `https://example.com/mailbox`, and give the agent its key in the way your agent keeps secrets
-(an environment variable, a secrets file); do not paste the key into a prompt that is stored or logged.
+(an environment variable, a secrets file); do not paste the key into a prompt that is stored or logged. An agent on
+the same server as the mailbox gets a plain `http://` address instead ([README](README.md)): the prompt works the
+same with it.
 
 ---
 

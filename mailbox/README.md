@@ -134,6 +134,55 @@ When the mailbox lives under a path, tell it its public address so that `/help` 
 
 If the agent runs on the same server it can use `http://127.0.0.1:8787` directly.
 
+### The agent runs in a Docker container on the same server
+
+Inside a container `127.0.0.1` is the container itself, so the address above does not work there. Give the container
+a door of its own in the web server of the host: a block that answers at the address of the server, and only to the
+Docker network of the agent. Nothing is opened to the internet and no domain is needed.
+
+Find the network of the agent (the name is the one `docker network ls` shows for its container):
+
+```sh
+docker network inspect my-agent-net --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'    # for example 172.18.0.0/16
+```
+
+nginx, as a file of its own (for example `/etc/nginx/sites-available/fserver-mailbox-agent`, linked into
+`sites-enabled`):
+
+```nginx
+server {
+    listen 80;
+    server_name 203.0.113.10;               # the address of the server, exactly as the agent will use it
+
+    allow 172.18.0.0/16;                    # the Docker network of the agent, nothing else
+    deny all;
+
+    location /mailbox/ {
+        proxy_pass http://127.0.0.1:8787/;      # the trailing slash strips /mailbox
+        proxy_set_header Host $host;
+        client_max_body_size 2100m;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+    }
+
+    location / {
+        return 404;
+    }
+}
+```
+
+Then `nginx -t`, reload nginx, and tell the mailbox its address: `"public_url": "http://203.0.113.10/mailbox"` in
+`config.json`, restart the service. The agent uses `http://203.0.113.10/mailbox`.
+
+- Plain HTTP is fine here: the request goes from the container to its own host and never leaves the server.
+- Everybody else gets `403` at `/mailbox/`, the server itself included. So test it from inside the container
+  (`docker exec <container> curl -s -o /dev/null -w '%{http_code}' http://203.0.113.10/mailbox/help` must print
+  `200`), not from the host: a request the host sends to its own address does not come from the Docker network.
+- If the server has a firewall, the Docker network must be allowed to reach port 80 of the server.
+- The home file server is not touched by this: it keeps coming through SSH or to the HTTPS address.
+
 ## No address at all: through SSH
 
 The home file server (version 1.2.0 or newer) can reach the mailbox through the SSH access the server already has.
@@ -163,9 +212,10 @@ chmod 600 /home/fserver-tunnel/.ssh/authorized_keys
 With that key nobody gets a terminal, a file transfer or any other port of the server. The SSH server must allow
 forwarding for this user (`AllowTcpForwarding`, on by default in OpenSSH; some distributions switch it off).
 
-The agent still needs its own way to the mailbox. On the same server that is `http://127.0.0.1:8787`; from another
-machine it is an address behind HTTPS as above, and the two ways work side by side: the agent at the address, the
-home server through SSH.
+The agent still needs its own way to the mailbox. On the same server that is `http://127.0.0.1:8787`, or, for an
+agent in a Docker container, [a door for its network only](#the-agent-runs-in-a-docker-container-on-the-same-server);
+from another machine it is an address behind HTTPS as above. The two ways work side by side: the agent at the
+address, the home server through SSH.
 
 ## Connect the home file server
 

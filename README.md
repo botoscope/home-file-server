@@ -211,7 +211,8 @@ It is off by default. To use it: build and start the service on the server
 ([mailbox/README.md](mailbox/README.md)), then on the home server open **Settings → Mailbox for an agent**, choose
 the way, fill in its fields and the key of the home server, say what the agent may do, tick **Use the mailbox** and
 press **Check the connection**. The protocol the agent follows is in [mailbox/PROTOCOL.md](mailbox/PROTOCOL.md); the
-service serves the same text to the agent at `/help`.
+service serves the same text to the agent at `/help`. A ready prompt that teaches an agent to use the mailbox is in
+[mailbox/AGENT-PROMPT.md](mailbox/AGENT-PROMPT.md).
 
 ![Mailbox in the settings, through SSH](docs/screenshots/mailbox-ssh.png)
 

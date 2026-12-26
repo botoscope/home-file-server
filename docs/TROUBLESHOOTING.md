@@ -164,6 +164,10 @@ The status line of the section **Settings → Mailbox for an agent** says what i
   entered here.
 - **"This address answers, but not like a mailbox."** The address points at another site or at a wrong path. With a
   proxy path like `/mailbox/` the address is `https://example.com/mailbox`.
+- **The agent gets 403 at the address of the mailbox.** The web server of the host lets only one Docker network in
+  ([an agent in a container](../mailbox/README.md#the-agent-runs-in-a-docker-container-on-the-same-server)) and the
+  request came from somewhere else: from the host itself, from a container on another network, or the agent used
+  another address than the one in `server_name`. Compare `docker network inspect <network>` with the `allow` line.
 - **Connected, but the agent gets no answers.** Ask the mailbox from the agent's side:
   `curl -H "Authorization: Bearer <agent key>" <address>/v1/status`. `home_online` must be `true`. Letters in the
   state `failed` say why in `error.message`; `forbidden` means the agent is set to "Read only" in the settings.
