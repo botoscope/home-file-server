@@ -705,7 +705,7 @@ pub async fn log_list(
         .into_iter()
         .map(|r| {
             json!({
-                "id": r.id, "ts": r.ts, "actor": r.actor,
+                "id": r.id, "ts": r.ts, "actor": r.actor, "via": r.via,
                 "action": r.action, "path": r.path, "detail": r.detail,
             })
         })

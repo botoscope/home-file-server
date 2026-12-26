@@ -67,13 +67,39 @@ CREATE TABLE IF NOT EXISTS listen (
     updated  INTEGER NOT NULL,
     PRIMARY KEY (who, dir)
 );
+
+-- Secret keys the administrator makes for programs (Claude Code and the
+-- like). A program with a key works on the administrator's behalf: it reads,
+-- and with can_write it also creates. Only the SHA-256 of a key is stored.
+CREATE TABLE IF NOT EXISTS agent_keys (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    name      TEXT NOT NULL,
+    can_write INTEGER NOT NULL DEFAULT 0,
+    key_hash  TEXT NOT NULL UNIQUE,
+    created   INTEGER NOT NULL,
+    last_used INTEGER NOT NULL DEFAULT 0
+);
 ";
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
     conn.execute_batch(SCHEMA)?;
+    // Columns added after the first release. `via` names the program that
+    // did the action on a person's behalf ("Claude Code"); empty for a person.
+    add_column(&conn, "meta", "via", "TEXT")?;
+    add_column(&conn, "log", "via", "TEXT NOT NULL DEFAULT ''")?;
     Ok(conn)
+}
+
+fn add_column(conn: &Connection, table: &str, column: &str, declaration: &str) -> rusqlite::Result<()> {
+    let exists = conn
+        .prepare(&format!("SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1"))?
+        .exists([column])?;
+    if !exists {
+        conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} {declaration}"), [])?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- settings
@@ -220,6 +246,8 @@ pub struct MetaRow {
     pub description: String,
     pub uploaded_at: Option<i64>,
     pub uploaded_by: Option<String>,
+    /// Program that uploaded the file for that person, if any.
+    pub via: Option<String>,
 }
 
 /// Parent path of a relative path (`a/b/c` -> `a/b`, `a` -> empty).
@@ -229,7 +257,7 @@ pub fn parent_of(path: &str) -> &str {
 
 pub fn get_meta(conn: &Connection, path: &str) -> rusqlite::Result<Option<MetaRow>> {
     conn.query_row(
-        "SELECT title, description, uploaded_at, uploaded_by FROM meta WHERE path = ?1",
+        "SELECT title, description, uploaded_at, uploaded_by, via FROM meta WHERE path = ?1",
         [path],
         |r| {
             Ok(MetaRow {
@@ -237,6 +265,7 @@ pub fn get_meta(conn: &Connection, path: &str) -> rusqlite::Result<Option<MetaRo
                 description: r.get(1)?,
                 uploaded_at: r.get(2)?,
                 uploaded_by: r.get(3)?,
+                via: r.get(4)?,
             })
         },
     )
@@ -246,7 +275,7 @@ pub fn get_meta(conn: &Connection, path: &str) -> rusqlite::Result<Option<MetaRo
 /// Metadata of the direct children of a folder, keyed by full relative path.
 pub fn children_meta(conn: &Connection, parent: &str) -> rusqlite::Result<HashMap<String, MetaRow>> {
     let mut stmt = conn.prepare(
-        "SELECT path, title, description, uploaded_at, uploaded_by FROM meta WHERE parent = ?1",
+        "SELECT path, title, description, uploaded_at, uploaded_by, via FROM meta WHERE parent = ?1",
     )?;
     let rows = stmt.query_map([parent], |r| {
         Ok((
@@ -256,6 +285,7 @@ pub fn children_meta(conn: &Connection, parent: &str) -> rusqlite::Result<HashMa
                 description: r.get(2)?,
                 uploaded_at: r.get(3)?,
                 uploaded_by: r.get(4)?,
+                via: r.get(5)?,
             },
         ))
     })?;
@@ -273,11 +303,11 @@ pub fn set_meta_text(conn: &Connection, path: &str, title: &str, description: &s
 
 /// Records a fresh upload. Any older row at this path belonged to a file
 /// that is gone, so it is replaced as a whole.
-pub fn set_meta_upload(conn: &Connection, path: &str, actor: &str) -> rusqlite::Result<()> {
+pub fn set_meta_upload(conn: &Connection, path: &str, actor: &str, via: Option<&str>) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO meta(path, parent, title, description, uploaded_at, uploaded_by)
-         VALUES(?1, ?2, '', '', ?3, ?4)",
-        params![path, parent_of(path), now(), actor],
+        "INSERT OR REPLACE INTO meta(path, parent, title, description, uploaded_at, uploaded_by, via)
+         VALUES(?1, ?2, '', '', ?3, ?4, ?5)",
+        params![path, parent_of(path), now(), actor, via],
     )?;
     Ok(())
 }
@@ -368,12 +398,18 @@ pub struct LogRow {
     pub action: String,
     pub path: String,
     pub detail: String,
+    pub via: String,
 }
 
 pub fn add_log(conn: &Connection, actor: &str, action: &str, path: &str, detail: &str) {
+    add_log_via(conn, actor, "", action, path, detail);
+}
+
+/// Journal entry of an action a program did for a person.
+pub fn add_log_via(conn: &Connection, actor: &str, via: &str, action: &str, path: &str, detail: &str) {
     let result = conn.execute(
-        "INSERT INTO log(ts, actor, action, path, detail) VALUES(?1, ?2, ?3, ?4, ?5)",
-        params![now(), actor, action, path, detail],
+        "INSERT INTO log(ts, actor, action, path, detail, via) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        params![now(), actor, action, path, detail, via],
     );
     if let Err(e) = result {
         crate::log_error!("journal: {e}");
@@ -383,7 +419,7 @@ pub fn add_log(conn: &Connection, actor: &str, action: &str, path: &str, detail:
 /// Journal entries, newest first. `before` = 0 starts from the newest.
 pub fn list_log(conn: &Connection, before: i64, limit: i64) -> rusqlite::Result<Vec<LogRow>> {
     let mut stmt = conn.prepare(
-        "SELECT id, ts, actor, action, path, detail FROM log
+        "SELECT id, ts, actor, action, path, detail, via FROM log
          WHERE (?1 = 0 OR id < ?1) ORDER BY id DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![before, limit], |r| {
@@ -394,7 +430,63 @@ pub fn list_log(conn: &Connection, before: i64, limit: i64) -> rusqlite::Result<
             action: r.get(3)?,
             path: r.get(4)?,
             detail: r.get(5)?,
+            via: r.get(6)?,
         })
     })?;
     rows.collect()
+}
+
+// -------------------------------------------------------------- agent keys
+
+pub struct AgentKey {
+    pub id: i64,
+    pub name: String,
+    pub can_write: bool,
+    pub created: i64,
+    pub last_used: i64,
+}
+
+const AGENT_KEY_COLUMNS: &str = "id, name, can_write, created, last_used FROM agent_keys";
+
+fn agent_key_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AgentKey> {
+    Ok(AgentKey {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        can_write: r.get::<_, i64>(2)? != 0,
+        created: r.get(3)?,
+        last_used: r.get(4)?,
+    })
+}
+
+pub fn insert_agent_key(conn: &Connection, name: &str, can_write: bool, key_hash: &str) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO agent_keys(name, can_write, key_hash, created) VALUES(?1, ?2, ?3, ?4)",
+        params![name, can_write as i64, key_hash, now()],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+pub fn find_agent_key(conn: &Connection, key_hash: &str) -> rusqlite::Result<Option<AgentKey>> {
+    conn.query_row(&format!("SELECT {AGENT_KEY_COLUMNS} WHERE key_hash = ?1"), [key_hash], agent_key_row)
+        .optional()
+}
+
+pub fn get_agent_key(conn: &Connection, id: i64) -> rusqlite::Result<Option<AgentKey>> {
+    conn.query_row(&format!("SELECT {AGENT_KEY_COLUMNS} WHERE id = ?1"), [id], agent_key_row)
+        .optional()
+}
+
+pub fn list_agent_keys(conn: &Connection) -> rusqlite::Result<Vec<AgentKey>> {
+    let mut stmt = conn.prepare(&format!("SELECT {AGENT_KEY_COLUMNS} ORDER BY id"))?;
+    let rows = stmt.query_map([], agent_key_row)?;
+    rows.collect()
+}
+
+pub fn delete_agent_key(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM agent_keys WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+pub fn touch_agent_key(conn: &Connection, id: i64) {
+    let _ = conn.execute("UPDATE agent_keys SET last_used = ?2 WHERE id = ?1", params![id, now()]);
 }

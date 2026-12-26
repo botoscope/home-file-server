@@ -12,13 +12,13 @@ use axum::http::header::CACHE_CONTROL;
 use axum::http::HeaderValue;
 use axum::middleware::{self, Next};
 use axum::response::Response;
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::Router;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::state::{exe_dir, random_bytes, to_hex, AppState, Shared};
-use crate::{api, assets, db, files, mdns};
+use crate::{agent, api, assets, db, files, mdns};
 
 pub const MAIN_PORT: u16 = 80;
 pub const FALLBACK_PORT: u16 = 7777;
@@ -56,6 +56,15 @@ fn router(state: Shared) -> Router {
         .route("/api/admin/users/{id}", post(api::user_update).delete(api::user_delete))
         .route("/api/admin/settings", get(api::settings_get).post(api::settings_set))
         .route("/api/admin/log", get(api::log_list))
+        .route("/api/admin/agent-keys", get(agent::keys_list).post(agent::key_create))
+        .route("/api/admin/agent-keys/{id}", delete(agent::key_delete))
+        .route("/api/agent/help", get(agent::help))
+        .route("/api/agent/whoami", get(agent::whoami))
+        .route("/api/agent/list", get(agent::list))
+        .route("/api/agent/mkdir", post(agent::mkdir))
+        .route("/api/agent/upload", put(agent::upload).layer(DefaultBodyLimit::disable()))
+        .route("/api/agent/download", get(agent::download))
+        .route("/api/agent/describe", post(agent::describe))
         .fallback(api::not_found)
         .layer(middleware::from_fn(no_store_for_api))
         .with_state(state)

@@ -24,6 +24,7 @@ use axum::Json;
 use futures_util::StreamExt;
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio_util::io::ReaderStream;
@@ -208,6 +209,7 @@ pub fn list_dir(state: &AppState, root: &Path, rel: &str) -> ApiResult<Value> {
             "desc": meta.description,
             "up_at": meta.uploaded_at,
             "up_by": meta.uploaded_by,
+            "via": meta.via,
         }));
         seen.insert(path);
     }
@@ -407,6 +409,51 @@ pub async fn upload(
     body: Body,
 ) -> ApiResult<Json<Value>> {
     user.require(P_UPLOAD)?;
+    let target = UploadTarget {
+        dir: query.dir,
+        name: query.name,
+        mtime: query.mtime,
+        id: query.id,
+        actor: user.actor().to_string(),
+        via: None,
+        hash: false,
+    };
+    let done = receive_upload(&state, addr.ip(), trace, target, &headers, body).await?;
+    Ok(Json(json!({ "name": done.name, "size": done.size })))
+}
+
+/// Where an upload goes and on whose behalf.
+pub struct UploadTarget {
+    pub dir: String,
+    pub name: String,
+    pub mtime: Option<String>,
+    /// Made up by the page, to ask later why the upload failed.
+    pub id: Option<String>,
+    /// Who is written as the uploader.
+    pub actor: String,
+    /// Program that uploads for that person, if any.
+    pub via: Option<String>,
+    /// Compute the SHA-256 of the received bytes.
+    pub hash: bool,
+}
+
+pub struct Uploaded {
+    pub name: String,
+    pub rel: String,
+    pub size: u64,
+    pub sha256: Option<String>,
+}
+
+/// Writes a request body into the storage folder as it arrives. Rights are
+/// checked by the caller.
+pub async fn receive_upload(
+    state: &Shared,
+    from: IpAddr,
+    trace: UploadTrace,
+    query: UploadTarget,
+    headers: &HeaderMap,
+    body: Body,
+) -> ApiResult<Uploaded> {
     let dir_rel = clean_rel(&query.dir)?;
     if !valid_name(&query.name) {
         return Err(ApiError::bad("bad_name"));
@@ -433,8 +480,8 @@ pub async fn upload(
         trace,
         id: query.id.clone(),
         name: query.name.clone(),
-        who: user.actor().to_string(),
-        from: addr.ip(),
+        who: query.actor.clone(),
+        from,
         expected: headers
             .get(CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
@@ -445,6 +492,7 @@ pub async fn upload(
         finished: false,
     };
 
+    let mut hasher = query.hash.then(Sha256::new);
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
     while let Some(chunk) = stream.next().await {
@@ -460,6 +508,9 @@ pub async fn upload(
             let error = ApiError::from(e);
             note.code = error.code;
             return Err(error);
+        }
+        if let Some(hasher) = hasher.as_mut() {
+            hasher.update(&chunk);
         }
         total += chunk.len() as u64;
         note.received = total;
@@ -494,10 +545,15 @@ pub async fn upload(
     let rel = join_rel(&dir_rel, &final_name);
     {
         let conn = state.db();
-        db::set_meta_upload(&conn, &rel, user.actor())?;
-        db::add_log(&conn, user.actor(), "upload", &rel, &total.to_string());
+        db::set_meta_upload(&conn, &rel, &query.actor, query.via.as_deref())?;
+        db::add_log_via(&conn, &query.actor, query.via.as_deref().unwrap_or(""), "upload", &rel, &total.to_string());
     }
-    Ok(Json(json!({ "name": final_name, "size": total })))
+    Ok(Uploaded {
+        name: final_name,
+        rel,
+        size: total,
+        sha256: hasher.map(|h| to_hex(&h.finalize())),
+    })
 }
 
 /// Gives the uploaded file its final name. If the name is taken, ` (1)`,
@@ -591,7 +647,17 @@ pub async fn serve(
     Query(query): Query<ServeQuery>,
     headers: HeaderMap,
 ) -> Response {
-    match serve_inner(&state, &path, &query, &headers).await {
+    match serve_inner(&state, &path, &query, &headers, false).await {
+        Ok(response) => response,
+        Err(e) => e.into_response(),
+    }
+}
+
+/// The file as an attachment, for a caller whose right to read it has been
+/// checked already (a download ticket given to a connected program).
+pub async fn serve_trusted(state: &Shared, rel_path: &str, headers: &HeaderMap) -> Response {
+    let query = ServeQuery { u: None, k: None, dl: Some(String::new()) };
+    match serve_inner(state, rel_path, &query, headers, true).await {
         Ok(response) => response,
         Err(e) => e.into_response(),
     }
@@ -602,6 +668,7 @@ async fn serve_inner(
     path: &str,
     query: &ServeQuery,
     headers: &HeaderMap,
+    trusted: bool,
 ) -> ApiResult<Response> {
     let rel = clean_rel(path)?;
     if rel.is_empty() {
@@ -611,7 +678,7 @@ async fn serve_inner(
         (Some(session), Some(signature)) => auth::check_link(state, session, &rel, signature),
         _ => false,
     };
-    if !signed && auth::from_headers(state, headers).is_none() {
+    if !trusted && !signed && auth::from_headers(state, headers).is_none() {
         return Err(ApiError::auth());
     }
 

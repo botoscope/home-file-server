@@ -6,6 +6,8 @@
   // Permission flags, the same values as on the server.
   const P = { UPLOAD: 1, MKDIR: 2, RENAME: 4, MOVE: 8, DELETE: 16, META: 32, ALL: 63 };
   const ADMIN_ACTOR = '@admin';
+  // Name of the downloaded key file; the instructions for programs name it too.
+  const KEY_FILE_NAME = 'home-server-key.txt';
   const PROTECTED_DIR = 'default';
   const PARALLEL_UPLOADS = 2;
   const REFRESH_MS = 10000;
@@ -111,8 +113,10 @@
     return dir === '' && entry.dir && entry.name.toLowerCase() === PROTECTED_DIR;
   }
 
-  function actorName(actor) {
-    return actor === ADMIN_ACTOR ? S.admin_name : actor;
+  // `via` is the program that did it for that person ("Claude Code").
+  function actorName(actor, via) {
+    const name = actor === ADMIN_ACTOR ? S.admin_name : actor;
+    return via ? t('via_actor', { who: name, name: via }) : name;
   }
 
   function isMobile() {
@@ -1127,7 +1131,8 @@
             class: 'info-btn', type: 'button', title: S.unknown_btn, 'aria-label': S.unknown_btn,
             onclick: function () { openUnknownInfo(entry); },
           }, 'i')
-          : null),
+          : null,
+        entry.via ? h('span', { class: 'via-chip', title: t('via_title', { name: entry.via }), text: entry.via }) : null),
       entry.title ? h('span', { class: 'caption', text: entry.title }) : null,
       h('span', { class: 'sub', text: sub + ' · ' + fmtDate(entry.mtime) })));
 
@@ -1356,7 +1361,7 @@
     if (entry.mtime) facts.appendChild(infoRow(S.props_modified, fmtDate(entry.mtime)));
     if (!entry.dir) {
       facts.appendChild(infoRow(S.props_uploaded, entry.up_at ? fmtDate(entry.up_at) : '— (' + S.props_not_uploaded + ')'));
-      if (entry.up_by) facts.appendChild(infoRow(S.props_uploaded_by, actorName(entry.up_by)));
+      if (entry.up_by) facts.appendChild(infoRow(S.props_uploaded_by, actorName(entry.up_by, entry.via)));
     }
 
     modal({
@@ -1855,6 +1860,7 @@
       if (item.action === 'move') return t('log_moved_to', { path: item.detail });
       if (item.action === 'upload') return fmtSize(item.detail);
       if (item.action === 'delete' && item.detail === 'dir') return S.log_folder;
+      if (item.action === 'agent_add' || item.action === 'agent_remove') return item.detail;
       return '';
     }
 
@@ -1880,7 +1886,7 @@
         const extra = detail(item);
         table.appendChild(h('div', { class: 'log-row' },
           h('span', { class: 'log-when', text: fmtDate(item.ts) }),
-          h('span', { class: 'log-who', text: actorName(item.actor) }),
+          h('span', { class: 'log-who', text: actorName(item.actor, item.via) }),
           h('span', { class: 'log-what log-' + item.action, text: S.log_actions[item.action] || item.action }),
           h('span', { class: 'log-object' },
             h('span', { class: 'log-path', text: item.path }),
@@ -1991,6 +1997,108 @@
       });
     }
     loadUsers();
+
+    // Keys for programs (Claude Code)
+    const keysHost = h('div', { class: 'users' });
+    main.appendChild(h('section', { class: 'card section' },
+      h('div', { class: 'section-head' },
+        h('h2', { text: S.keys_title }),
+        h('button', { class: 'btn primary', type: 'button', onclick: function () { keyDialog(loadKeys); } },
+          ico('plus'), h('span', { text: S.keys_add }))),
+      h('p', { class: 'field-hint', text: S.keys_hint }),
+      keysHost));
+
+    async function loadKeys() {
+      let data;
+      try {
+        data = await api('GET', '/api/admin/agent-keys');
+      } catch (e) {
+        keysHost.textContent = errText(e);
+        return;
+      }
+      keysHost.textContent = '';
+      if (!data.items.length) keysHost.appendChild(h('p', { class: 'muted', text: S.keys_none }));
+      data.items.forEach(function (key) {
+        const used = key.last_used ? t('keys_used', { when: fmtDate(key.last_used) }) : S.keys_never_used;
+        keysHost.appendChild(h('div', { class: 'user-row' },
+          ico('key'),
+          h('span', { class: 'grow key-row-text' },
+            h('span', { class: 'user-row-name', text: key.name }),
+            h('span', { class: 'key-row-sub', text: t('keys_made', { when: fmtDate(key.created) }) + ' · ' + used })),
+          h('span', { class: 'badge' + (key.write ? ' full' : ''), text: key.write ? S.keys_rights_rw : S.rights_ro }),
+          h('button', { class: 'icon-btn danger', type: 'button', title: S.keys_destroy, 'aria-label': S.keys_destroy + ': ' + key.name, onclick: function () { destroyKey(key, loadKeys); } }, ico('trash'))));
+      });
+    }
+    loadKeys();
+  }
+
+  function keyDialog(after) {
+    const name = h('input', { class: 'input', type: 'text', maxlength: '40', autocomplete: 'off', value: S.keys_default_name });
+    const rights = h('select', { class: 'input' },
+      h('option', { value: '1', text: S.keys_rights_rw }),
+      h('option', { value: '0', text: S.rights_ro }));
+    let made = null;
+    modal({
+      title: S.keys_add_title,
+      body: [
+        field(S.keys_name, name, S.keys_name_hint),
+        field(S.user_rights, rights, S.keys_rights_hint),
+      ],
+      okText: S.keys_add,
+      submit: async function () {
+        made = await api('POST', '/api/admin/agent-keys', { name: name.value, write: rights.value === '1' });
+      },
+      done: function () {
+        after();
+        if (made) showKey(made);
+      },
+    });
+  }
+
+  // The key exists in readable form only here, right after it was made.
+  function showKey(made) {
+    const value = h('input', { class: 'input key-value', type: 'text', readonly: true, value: made.key, spellcheck: 'false', 'aria-label': S.keys_shown_title });
+    value.addEventListener('focus', function () { value.select(); });
+    const copy = h('button', { class: 'btn', type: 'button', onclick: async function () {
+      if (await copyText(made.key)) {
+        toast(S.keys_copied);
+        return;
+      }
+      value.focus();
+      value.select();
+      toast(S.keys_copy_manual);
+    } }, ico('copy'), h('span', { text: S.keys_copy }));
+    const save = h('button', { class: 'btn primary', type: 'button', onclick: function () {
+      // A one-line file that curl reads as a request header: -H @file
+      const blob = new Blob(['Authorization: Bearer ' + made.key + '\n'], { type: 'text/plain' });
+      const a = h('a', { href: URL.createObjectURL(blob), download: KEY_FILE_NAME });
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+    } }, ico('download'), h('span', { text: S.keys_save_file }));
+    modal({
+      title: S.keys_shown_title,
+      body: [
+        h('p', { class: 'modal-text', text: t('keys_shown_text', { name: made.name }) }),
+        value,
+        h('div', { class: 'key-actions' }, save, copy),
+        h('p', { class: 'field-hint', text: t('keys_file_hint', { file: KEY_FILE_NAME }) }),
+      ],
+    });
+  }
+
+  async function destroyKey(key, after) {
+    const yes = await confirmDialog({
+      title: S.keys_destroy_title, text: t('keys_destroy_text', { name: key.name }), okText: S.keys_destroy, danger: true,
+    });
+    if (!yes) return;
+    try {
+      await api('DELETE', '/api/admin/agent-keys/' + key.id);
+    } catch (e) {
+      toast(errText(e), 'error');
+    }
+    after();
   }
 
   function userDialog(user, after) {

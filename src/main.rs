@@ -4,6 +4,7 @@
 
 #[macro_use]
 mod logger;
+mod agent;
 mod api;
 mod assets;
 mod auth;

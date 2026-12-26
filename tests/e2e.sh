@@ -185,6 +185,63 @@ check "the page learns the reason" '"error":"not_found"' "$(req rw POST /api/upl
 check "unknown upload id" '"known":false' "$(req rw POST /api/upload-failed '{"id":"e2e-nothing","name":"x.bin"}')"
 check "odd file time does not break an upload" '"name":"odd-time.bin"' "$(curl -s -m 60 -b "$TMP/rw" -T "$TMP/blob.mp4" "$BASE/api/upload?dir=Papers&name=odd-time.bin&mtime=-11644473600000")"
 
+echo "== keys for programs (Claude Code)"
+check "a user cannot make a key" forbidden "$(req rw POST /api/admin/agent-keys '{"name":"X","write":true}')"
+check "a user cannot list keys" forbidden "$(req rw GET /api/admin/agent-keys)"
+MADE=$(req admin POST /api/admin/agent-keys '{"name":"Claude Code","write":true}')
+check "the admin makes a key" '"key":"fsk_' "$MADE"
+KEY_ID=$(echo "$MADE" | head -1 | sed 's/.*"id":\([0-9]*\).*/\1/')
+# The key goes into a header file, the way a program is told to keep it.
+echo "$MADE" | head -1 | sed 's/.*"key":"\([^"]*\)".*/Authorization: Bearer \1/' > "$TMP/key.txt"
+MADE_RO=$(req admin POST /api/admin/agent-keys '{"name":"Reader","write":false}')
+echo "$MADE_RO" | head -1 | sed 's/.*"key":"\([^"]*\)".*/Authorization: Bearer \1/' > "$TMP/key-ro.txt"
+check "keys are listed without the key itself" '"name":"Claude Code"' "$(req admin GET /api/admin/agent-keys)"
+refute "the list has no key text" 'fsk_' "$(req admin GET /api/admin/agent-keys)"
+# curl reads the header from the file; a native Windows curl needs a Windows path after "@".
+KEYDIR=$(cygpath -m "$TMP" 2>/dev/null || echo "$TMP")
+ag() { local keyfile=$1; shift; curl -s -m 60 -H @"$KEYDIR/$keyfile" -w '\n%{http_code}' "$@"; }
+check "help needs no key" 'HOW TO STORE A BACKUP' "$(curl -s "$BASE/api/agent/help")"
+check "no key, no entry" 401 "$(curl -s -w '\n%{http_code}' "$BASE/api/agent/whoami")"
+check "a wrong key is refused" '"error":"auth"' "$(curl -s -H 'Authorization: Bearer fsk_0000' "$BASE/api/agent/whoami")"
+check "a session cookie is not a key" 401 "$(curl -s -b "$TMP/admin" -w '\n%{http_code}' "$BASE/api/agent/list")"
+check "whoami" '"access":"read and create"' "$(ag key.txt "$BASE/api/agent/whoami")"
+check "whoami of the read-only key" '"access":"read only"' "$(ag key-ro.txt "$BASE/api/agent/whoami")"
+check "list the root" '"name":"Default"' "$(ag key.txt "$BASE/api/agent/list")"
+check "create nested folders" '"new_folders":["Backups","Backups/site"]' "$(ag key.txt -X POST -H 'Content-Type: application/json' -d '{"path":"Backups/site"}' "$BASE/api/agent/mkdir")"
+check "create again is fine" '"created":false' "$(ag key.txt -X POST -H 'Content-Type: application/json' -d '{"path":"Backups/site"}' "$BASE/api/agent/mkdir")"
+SUM=$(sha256sum "$TMP/blob.mp4" | cut -d' ' -f1)
+UP=$(ag key.txt -T "$TMP/blob.mp4" "$BASE/api/agent/upload?folder=Backups/site/2026&name=site-2026-01-05.zip&title=Site&description=Before%20the%20move")
+check "upload makes the folder and stores the file" '"path":"Backups/site/2026/site-2026-01-05.zip"' "$UP"
+check "upload answers with the checksum" "\"sha256\":\"$SUM\"" "$UP"
+check "same name gets a suffix" '"name":"site-2026-01-05 (1).zip"' "$(ag key.txt -T "$TMP/blob.mp4" "$BASE/api/agent/upload?folder=Backups/site/2026&name=site-2026-01-05.zip")"
+LISTED=$(ag key.txt --get --data-urlencode 'path=Backups/site/2026' "$BASE/api/agent/list")
+check "the program sees title and author" '"uploaded_through":"Claude Code"' "$LISTED"
+check "the program sees the description" '"description":"Before the move"' "$LISTED"
+check "the page marks the file" '"via":"Claude Code"' "$(req rw GET '/api/list?path=Backups/site/2026')"
+check "the page shows the admin as the author" '"up_by":"@admin"' "$(req rw GET '/api/list?path=Backups/site/2026')"
+ag key.txt -o "$TMP/back.bin" "$BASE/api/agent/download?path=Backups/site/2026/site-2026-01-05.zip" > /dev/null
+cmp -s "$TMP/blob.mp4" "$TMP/back.bin" && ok "download gives the same bytes" || bad "download gives the same bytes"
+check "download of a folder refused" is_folder "$(ag key.txt "$BASE/api/agent/download?path=Backups")"
+check "describe" '"title":"Old site"' "$(ag key.txt -X POST -H 'Content-Type: application/json' -d '{"path":"Backups/site","title":"Old site"}' "$BASE/api/agent/describe")"
+check "path outside the storage refused" bad_path "$(ag key.txt --get --data-urlencode 'path=../x' "$BASE/api/agent/list")"
+check "read-only key lists" '"name":"Backups"' "$(ag key-ro.txt "$BASE/api/agent/list")"
+check "read-only key cannot upload" '"error":"forbidden"' "$(ag key-ro.txt -T "$TMP/blob.mp4" "$BASE/api/agent/upload?folder=Backups&name=x.bin")"
+check "read-only key cannot create folders" 403 "$(ag key-ro.txt -X POST -H 'Content-Type: application/json' -d '{"path":"Nope"}' "$BASE/api/agent/mkdir")"
+check "read-only key cannot describe" 403 "$(ag key-ro.txt -X POST -H 'Content-Type: application/json' -d '{"path":"Backups","title":"x"}' "$BASE/api/agent/describe")"
+[ ! -e "$ROOT/Nope" ] && [ ! -e "$ROOT/Backups/x.bin" ] && ok "read-only key changed nothing on disk" || bad "read-only key changed nothing on disk"
+check "a key does not open the page API" 401 "$(ag key.txt "$BASE/api/list?path=")"
+check "a key does not open the admin API" 401 "$(ag key.txt "$BASE/api/admin/users")"
+check "a key cannot delete" 401 "$(ag key.txt -X POST -H 'Content-Type: application/json' -d '{"paths":["Backups"]}' "$BASE/api/delete")"
+check "no delete address for programs" 404 "$(ag key.txt -X POST -H 'Content-Type: application/json' -d '{"path":"Backups"}' "$BASE/api/agent/delete")"
+check "a user cannot destroy a key" forbidden "$(req rw DELETE "/api/admin/agent-keys/$KEY_ID")"
+check "the admin destroys the key" '"ok":true' "$(req admin DELETE "/api/admin/agent-keys/$KEY_ID")"
+check "a destroyed key stops working at once" 401 "$(ag key.txt "$BASE/api/agent/whoami")"
+check "the other key still works" '"access":"read only"' "$(ag key-ro.txt "$BASE/api/agent/whoami")"
+KEYLOG=$(req admin GET /api/admin/log)
+check "journal: made through the program" '"via":"Claude Code"' "$KEYLOG"
+check "journal: key made" '"action":"agent_add"' "$KEYLOG"
+check "journal: key destroyed" '"action":"agent_remove"' "$KEYLOG"
+
 echo "== delete and journal"
 check "delete file and folder" '"done":2' "$(req rw POST /api/delete "{\"paths\":[\"Papers/note (2).txt\",\"FromExplorer\"]}")"
 [ ! -e "$ROOT/FromExplorer" ] && ok "folder is gone from disk" || bad "folder is gone from disk"

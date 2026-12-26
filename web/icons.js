@@ -62,6 +62,8 @@ const ICONS = (function () {
     chev_down: ui('<path d="M6 9l6 6 6-6"/>'),
     logout: ui('<path d="M9 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h3M14 8l4 4-4 4M18 12H9"/>'),
     plus: ui('<path d="M12 5v14M5 12h14"/>'),
+    copy: ui('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/>'),
+    key: ui('<circle cx="8" cy="15.5" r="3.5"/><path d="M10.6 13L19.5 4.1M15.5 8l2.6 2.6M18 5.5l2 2"/>'),
     open: ui('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/>'),
   };
 })();
