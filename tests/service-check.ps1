@@ -10,8 +10,10 @@
 #   restart  restart the service
 #   kill     kill the service process to see the automatic restart
 #   update   stop, copy a fresh fserver.exe from -Build into -Dist, start
-#   reset    stop, delete the database and the log (back to first run), start
-#   quit     leave
+#   reset      stop, delete the database and the log (back to first run), start
+#   uninstall  run "fserver uninstall" and show what is left
+#   install    run "fserver install" again
+#   quit       leave
 
 param(
     [Parameter(Mandatory = $true)][string]$Dist,
@@ -108,6 +110,17 @@ while ((Get-Date) -lt $deadline) {
             [void](Wait-Running 20)
             Start-Sleep -Seconds 2
             Report '=== reset to first run'
+        }
+        'uninstall' {
+            Say ((& (Join-Path $Dist 'fserver.exe') uninstall) -join "`n")
+            Say "=== uninstall -> service present: $([bool](Get-Service $Service -ErrorAction SilentlyContinue))"
+            Say ((netsh advfirewall firewall show rule name='FServer HTTP') -join "`n")
+        }
+        'install' {
+            Say ((& (Join-Path $Dist 'fserver.exe') install) -join "`n")
+            [void](Wait-Running 20)
+            Start-Sleep -Seconds 2
+            Report '=== install'
         }
         'quit' {
             Say '=== quit'
