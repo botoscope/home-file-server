@@ -23,6 +23,7 @@ use crate::db;
 use crate::error::{ApiError, ApiResult};
 use crate::files::{self, abs, clean_rel, is_protected, join_rel, name_of, valid_name};
 use crate::mdns;
+use crate::search;
 use crate::state::{Shared, MAX_FAILS};
 use crate::types;
 
@@ -201,6 +202,16 @@ pub async fn list(
                 continue;
             }
             let path = join_rel(&rel, fields["name"].as_str().unwrap_or(""));
+            // What other people keep private inside is not this person's
+            // to know, not even as a number.
+            for hidden in privacy.foreign_below(&path, &user) {
+                let Some(inside) = state.index.total(hidden) else { continue };
+                for (field, part) in [("size", inside.size), ("files", inside.files)] {
+                    if let Some(whole) = fields[field].as_u64() {
+                        fields.insert(field.into(), json!(whole.saturating_sub(part)));
+                    }
+                }
+            }
             let (private, by, may_mark) = folder_flags(&conn, &user, &path, creator.as_deref(), owner.as_deref());
             fields.insert("private".into(), json!(private));
             fields.insert("private_by".into(), json!(by));
@@ -223,6 +234,43 @@ pub async fn list(
     listing["crumbs"] = json!(crumbs);
     listing["private"] = json!(privacy.covers(&rel));
     Ok(Json(listing))
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    /// Folder to look in; empty: the whole storage.
+    #[serde(default)]
+    path: String,
+    limit: Option<usize>,
+}
+
+const SEARCH_LIMIT: usize = 50;
+const SEARCH_LIMIT_MAX: usize = 200;
+
+/// `GET /api/search?q=..`: files and folders by name, in everything this
+/// person may see.
+pub async fn search(State(state): State<Shared>, user: Principal, Query(query): Query<SearchQuery>) -> ApiResult<Json<Value>> {
+    let words = search::words(&query.q)?;
+    let start = access::resolve(&state, &user, &clean_rel(&query.path)?)?;
+    let privacy = Privacy::load(&state)?;
+    let root = state.root()?;
+    if !abs(&root, &start).is_dir() {
+        return Err(ApiError::not_found());
+    }
+    let limit = query.limit.unwrap_or(SEARCH_LIMIT).clamp(1, SEARCH_LIMIT_MAX);
+    let task_state = state.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        // What lies in private folders of other people is not shown.
+        search::run(&task_state, &start, &words, limit, &|path| privacy.hides(path, &user))
+    })
+    .await??;
+    Ok(Json(json!({
+        "hits": found.hits.iter().map(search::Hit::for_page).collect::<Vec<_>>(),
+        "total": found.total,
+        "partial": found.partial,
+    })))
 }
 
 /// What the page needs to know about a folder: is it marked private, whose

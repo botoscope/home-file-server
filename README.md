@@ -1,6 +1,6 @@
 # Home File Server (fserver)
 
-**Version 1.2.1**
+**Version 1.3.0**
 
 A file server for the home Wi-Fi. One Windows executable with the web interface inside: it runs as a Windows service,
 and everybody at home opens `http://f.local` in a browser on a computer or a phone to upload, view and download files.
@@ -17,6 +17,13 @@ browser, and each person can pick another one in Settings (the gear at the top).
 
 - **One folder on the computer is the storage.** Folders on the page are real folders, files are plain files. Whatever
   you put there with Explorer shows up on the page by itself, and the other way round.
+- **Any folder can be the storage, a whole disk too, full or empty.** What is already there is taken as it is: nothing
+  is renamed, moved or touched. The server reads it through once, and from then on only follows the changes that
+  Windows reports. It does no disk work while nothing happens.
+- **Search by name** in the middle of the header, over the whole storage, with answers while you type. A recording
+  plays right in the list of hits; "Go to folder" opens the folder and points the file out. A name is found as people
+  see it and as it is on disk, in any language, and so is a title.
+- **Every folder shows its size and the number of files in it**, the folders inside it included.
 - **Seven languages**, chosen by each person in Settings; English when the browser asks for anything else.
 - **Sign-in with one field.** Each person gets a PIN, and the PIN alone tells who it is. One administrator with a
   separate super-password manages people and settings. Rights are "read only" or "full access".
@@ -44,6 +51,8 @@ browser, and each person can pick another one in Settings (the gear at the top).
 - **Finds itself on the network** as `f.local` (mDNS), including from Android phones. The name is a setting.
 - A broken upload says why (the server refused it and for what reason, the browser could not read the file, the
   connection was lost), and the server log has a line for it.
+
+![Search in the header, and folders with their size and number of files](docs/screenshots/search.png)
 
 | Audio book player | On a phone |
 |---|---|
@@ -143,7 +152,38 @@ address is then `http://f.local:7777`.
   database and shown everywhere on the page (lists, breadcrumbs, the player, the name of a downloaded file). Addresses
   and paths use the Latin names. A plain ASCII name is stored as it is. A folder keeps its name on disk for good;
   a file is renamed on disk when people rename it, because its extension decides how it opens.
-- Files put into the storage folder with Explorer keep whatever names they have and are shown as they are.
+- Files put into the storage folder with Explorer keep whatever names they have and are shown as they are. The server
+  never renames them: other programs, shortcuts and playlists may point at them.
+
+## How the server keeps track of the storage
+
+Searching and telling how much a folder holds would mean walking the disk every time. Instead the server keeps an
+index in its database: every file and folder with its size and time, and for every folder the size and the number of
+files of everything below it.
+
+- **One pass when a storage is connected.** The first time (and when the administrator chooses another storage
+  folder) the server reads the whole storage once, at background priority so that other programs and the disk are not
+  held up. Until it is done, folders show a dash instead of a size and the search says that not everything is found
+  yet. An interrupted pass starts again at the next start.
+- **After that it only listens.** Windows tells the server in which folder something was added, removed, renamed or
+  changed, whoever did it (the page, a program with a key, Explorer, any other program), and the server reads that one
+  folder again. The folders above get the difference; nothing else is touched. A folder that some program changes all
+  the time is read again less and less often, up to once in 30 seconds.
+- **At a start of the server** every folder it knows is asked for its time of change, one question per folder with no
+  look at the files, and only folders that changed while the server was off are read again.
+- **There is no periodic scan.** While nothing changes the server does not read the disk at all.
+- A change made through the page or a key shows in the very next listing and search. A change made in Explorer shows
+  within about a second; the page refreshes an open folder every 10 seconds.
+
+Measured on the author's computer (a hard disk, 100,000 small files in 1,050 folders): the first pass takes 12 seconds
+when the computer is idle and about nine times longer while an antivirus scan keeps the disk busy, which is the
+intended giving way; a search takes 0.02 to 0.4 seconds; a restart asks all the folders in well under a second; the
+server process makes no disk request at all in ten idle seconds; the database grows by about 20 MB.
+
+Limits to know about: hidden and system files and folders are left out, as on the page; links and junctions are not
+followed; a file whose contents changed while the server was off, in a folder where nothing was added or removed, is
+measured again when somebody opens that folder; if more changes happen at once than Windows can report, the folders
+concerned are put right when they are opened or at the next start (the log says so).
 
 ## Backups from Claude Code (or another agent)
 
@@ -173,7 +213,8 @@ text (no key needed). In short, with the header `Authorization: Bearer <key>`:
 | Request | What it does |
 |---|---|
 | `GET /api/agent/whoami` | what the key may do |
-| `GET /api/agent/list?path=<folder>` | files and folders of one folder |
+| `GET /api/agent/list?path=<folder>` | files and folders of one folder; a folder comes with the size and the number of files of everything in it |
+| `GET /api/agent/search?q=<words>` | find files and folders by name over the whole storage (`&path=<folder>` narrows it, `&limit=` up to 500) |
 | `POST /api/agent/mkdir` `{"path":"A/B"}` | create a folder with missing parents |
 | `PUT /api/agent/upload?folder=..&name=..` | store a file (the body is the file, any size); answers with size and SHA-256 |
 | `GET /api/agent/download?path=<file>` | fetch a file (HTTP Range works) |
@@ -241,7 +282,7 @@ service serves the same text to the agent at `/help`. A ready prompt that teache
 
 ## What it deliberately does not do
 
-No HTTPS, no way in from the internet (the mailbox above only goes out), no folder sync, no client apps, no thumbnails, no sharing links for outsiders.
+No HTTPS, no way in from the internet (the mailbox above only goes out), no folder sync, no client apps, no thumbnails, no sharing links for outsiders, no search inside files (names and titles only).
 Also not there (yet): a recycle bin (delete is final), download of a whole folder in one go, resuming an
 interrupted upload, changing the super-password on the page (deleting `fserver.db` returns the server to the first-run
 page; files stay, people, descriptions, folder names and private marks are lost).
@@ -252,7 +293,7 @@ Next to `fserver.exe`:
 
 | File | Purpose |
 |---|---|
-| `fserver.db` | SQLite database: settings, people, sessions, titles and descriptions, names of folders, private marks, listening places, keys, journal |
+| `fserver.db` | SQLite database: settings, people, sessions, titles and descriptions, names of folders, private marks, listening places, keys, journal, the index of the storage |
 | `fserver.log` | Log (rotated to `fserver.log.old` at 5 MB) |
 
 The storage folder holds only your files. Uploads in progress are written as `.~fsup-*.part` and renamed when complete.
@@ -279,11 +320,15 @@ each read it in their own. The console messages and the log are in English.
 Tests:
 
 - `cargo test`: unit tests (path checks, ranges, mDNS answers, private folders, Latin names, journal clean-up).
-- `tests/e2e.sh <base-url> <storage-dir>`: about 280 API checks against a freshly started, not yet configured server
+- `tests/e2e.sh <base-url> <storage-dir>`: about 320 API checks against a freshly started, not yet configured server
   (needs `bash`, `curl`, `node`).
+- `tests/index.mjs <fserver.exe> <empty folder>`: the index of the storage. A folder that was full before the server
+  came, files added, removed and renamed behind its back, a restart, another storage folder, and a count of the disk
+  requests of the server process while nothing happens.
 - `tests/browser-upload.mjs`, `tests/browser-drop.mjs`, `tests/browser-player.mjs`, `tests/browser-keys.mjs`,
-  `tests/browser-private.mjs`: the page in headless Chrome (uploads of any size, a dropped folder tree, the player and
-  selection, the keys for programs, names and private folders).
+  `tests/browser-private.mjs`, `tests/browser-search.mjs`: the page in headless Chrome (uploads of any size, a dropped
+  folder tree, the player and selection, the keys for programs, names and private folders, the search box and the
+  folder totals on a computer and on a phone in every language).
 - `tests/strings-check.mjs`: every language has the same texts as the English file.
 - `tests/mailbox.mjs <fserver.exe> <fserver-mailbox.exe> <empty folder>`: starts the mailbox service and a fresh
   server on the loopback address and plays the agent: letters, files both ways, refusals, read-only rights, restarts.

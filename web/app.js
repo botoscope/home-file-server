@@ -21,6 +21,7 @@
     listing: null,  // last answer of /api/list for the current folder
     sel: new Set(), // names selected in the current folder
     anchor: null,   // name ticked last: the other end of a Shift + click range
+    flash: null,    // { dir, name }: the row to point at when that folder is drawn
   };
 
   // ------------------------------------------------------------ helpers
@@ -123,6 +124,21 @@
     if (!entry.private) return null;
     const text = entry.private_by ? S.private_chip + ' · ' + actorName(entry.private_by) : S.private_chip;
     return h('span', { class: 'via-chip private-chip', text: text });
+  }
+
+  // "1 file", "2 files": the form of the word depends on the number, and
+  // on the language how.
+  function fmtFiles(n) {
+    const forms = S.files_count;
+    const form = forms[new Intl.PluralRules(S.locale).select(n)] || forms.other;
+    return form.split('{n}').join(n.toLocaleString(S.locale));
+  }
+
+  // How many files a folder holds, the folders inside it included. A folder
+  // that is not counted yet has no chip.
+  function countChip(entry) {
+    if (!entry.dir || entry.files == null) return null;
+    return h('span', { class: 'count-chip', title: S.files_count_title, text: fmtFiles(entry.files) });
   }
 
   // `via` is the program that did it for that person ("Claude Code").
@@ -400,6 +416,7 @@
   function authLost() {
     if (!st.user) return;
     player.stop();
+    search.quiet();
     st.user = null;
     uploads.abortAll();
     closeAllOverlays();
@@ -536,6 +553,7 @@
       await api('POST', '/api/logout');
     } catch (e) { /* the cookie is cleared by the server when it can */ }
     player.stop();
+    search.quiet();
     st.user = null;
     uploads.abortAll();
     location.hash = '#/';
@@ -547,12 +565,16 @@
   function renderShell() {
     $app.textContent = '';
     const name = st.user.admin ? S.admin_name : st.user.name;
-    $app.appendChild(h('header', { class: 'top' },
+    const header = h('header', { class: 'top' });
+    const finder = search.mount(header);
+    append(header, [
       h('a', { class: 'brand', href: '#/' }, ico('logo'), h('span', { text: S.app_title })),
-      h('span', { class: 'grow' }),
+      finder.box,
+      finder.opener,
       h('a', { class: 'icon-btn settings-btn', href: '#~settings', title: S.menu_settings, 'aria-label': S.menu_settings }, ico('gear')),
       h('button', { class: 'btn ghost user-btn', type: 'button', onclick: function (e) { userMenu(e.currentTarget); } },
-        ico('user'), h('span', { class: 'user-name', text: name }), ico('chev_down', 'small'))));
+        ico('user'), h('span', { class: 'user-name', text: name }), ico('chev_down', 'small'))]);
+    $app.appendChild(header);
     $app.appendChild(h('main', { id: 'main' }));
     uploads.mount();
   }
@@ -763,6 +785,7 @@
     main.appendChild(list);
     syncHeadCheck();
     player.mount(playerHost, st.path, data.entries);
+    flashRow();
   }
 
   // The checkbox in the list header: ticks or clears every row at once.
@@ -792,6 +815,334 @@
     syncHeadCheck();
     renderBar();
   }
+
+  // ------------------------------------------------------------------ search
+  // The box in the header finds files and folders by name in the whole
+  // storage while the person types. A found recording can be listened to
+  // right in the list; "Go to folder" opens the folder and points at the
+  // file there.
+  const SEARCH_MIN = 2;      // characters before a search starts
+  const SEARCH_DELAY = 250;  // quiet milliseconds after the last key
+
+  // Points at the row the person came for: scrolls to it and lights it up.
+  function flashRow() {
+    const want = st.flash;
+    st.flash = null;
+    if (!want || want.dir !== st.path) return;
+    const rows = document.querySelectorAll('#main .row');
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].dataset.name !== want.name) continue;
+      rows[i].scrollIntoView({ block: 'center' });
+      rows[i].classList.remove('flash');
+      void rows[i].offsetWidth; // lets the animation start again
+      rows[i].classList.add('flash');
+      return;
+    }
+  }
+
+  const search = (function () {
+    const audio = new Audio();
+    audio.preload = 'none';
+    let top = null;
+    let wrap = null;
+    let input = null;
+    let panel = null;
+    let clearBtn = null;
+    let timer = null;
+    let token = 0;       // only the answer to the latest question is drawn
+    let asked = '';      // the query the panel shows the answer to
+    let playing = null;  // path of the recording that is being listened to
+
+    function isOpen() {
+      return !!panel && !panel.hidden;
+    }
+
+    function paintProgress() {
+      if (!panel || playing === null) return;
+      const rows = panel.querySelectorAll('.hit.playing .hit-progress');
+      const part = audio.duration ? 100 * audio.currentTime / audio.duration : 0;
+      for (let i = 0; i < rows.length; i++) rows[i].style.width = part + '%';
+    }
+
+    function paintPlaying() {
+      if (!panel) return;
+      const rows = panel.querySelectorAll('.hit');
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const on = row.dataset.path === playing;
+        row.classList.toggle('playing', on);
+        const sounding = on && !audio.paused;
+        const btn = row.querySelector('.hit-play');
+        if (btn && btn.dataset.sounding !== String(sounding)) {
+          const label = sounding ? S.player_pause : S.player_play;
+          btn.dataset.sounding = String(sounding);
+          btn.textContent = '';
+          btn.appendChild(ico(sounding ? 'pause' : 'play'));
+          btn.title = label;
+          btn.setAttribute('aria-label', label + ': ' + row.dataset.shown);
+        }
+        if (!on) row.querySelector('.hit-progress').style.width = '0';
+      }
+      paintProgress();
+    }
+
+    // Stops the recording that is listened to from the list.
+    function quiet() {
+      if (playing === null) return;
+      playing = null;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      paintPlaying();
+    }
+
+    audio.addEventListener('play', paintPlaying);
+    audio.addEventListener('pause', paintPlaying);
+    audio.addEventListener('timeupdate', paintProgress);
+    audio.addEventListener('ended', function () {
+      playing = null;
+      paintPlaying();
+    });
+    audio.addEventListener('error', function () {
+      if (playing === null) return;
+      playing = null;
+      paintPlaying();
+      toast(S.player_error, 'error');
+    });
+
+    function listen(hit) {
+      if (playing === hit.path) {
+        if (audio.paused) audio.play().catch(function () { /* shown by the error event */ });
+        else audio.pause();
+        return;
+      }
+      player.hush(); // the player of the open folder gives way
+      playing = hit.path;
+      audio.src = fileUrl(hit.path);
+      audio.play().catch(function () { /* shown by the error event */ });
+      paintPlaying();
+    }
+
+    function hide() {
+      if (!panel) return;
+      panel.hidden = true;
+      top.classList.remove('search-open');
+      quiet();
+    }
+
+    function show() {
+      panel.hidden = false;
+      top.classList.add('search-open');
+    }
+
+    // Closes the list and, on a phone, the row of the search box as well.
+    function close() {
+      if (!panel) return;
+      hide();
+      top.classList.remove('searching');
+      input.blur();
+    }
+
+    function clear() {
+      clearTimeout(timer);
+      token++;
+      asked = '';
+      input.value = '';
+      clearBtn.hidden = true;
+      panel.textContent = '';
+      hide();
+      input.focus();
+    }
+
+    // Opens the folder of what was found; a file is pointed at there.
+    function go(hit) {
+      const folder = hit.dir ? hit.path : hit.folder;
+      close();
+      st.flash = hit.dir ? null : { dir: folder, name: hit.name };
+      if (st.view === 'files' && st.path === folder && st.listing) flashRow();
+      else location.hash = pathHash(folder);
+    }
+
+    // The name with the words of the query marked in it.
+    function marked(text, words) {
+      const lower = text.toLowerCase();
+      if (lower.length !== text.length) return [text];
+      const cover = new Array(text.length).fill(false);
+      words.forEach(function (word) {
+        for (let at = lower.indexOf(word); at >= 0; at = lower.indexOf(word, at + word.length)) {
+          for (let i = at; i < at + word.length; i++) cover[i] = true;
+        }
+      });
+      const out = [];
+      let from = 0;
+      for (let i = 1; i <= text.length; i++) {
+        if (i < text.length && cover[i] === cover[from]) continue;
+        const piece = text.slice(from, i);
+        out.push(cover[from] ? h('mark', { text: piece }) : piece);
+        from = i;
+      }
+      return out;
+    }
+
+    function note(text) {
+      return h('div', { class: 'search-note', text: text });
+    }
+
+    function render(query, data) {
+      panel.textContent = '';
+      show();
+      if (playing !== null && !data.hits.some(function (hit) { return hit.path === playing; })) quiet();
+      if (!data.hits.length) {
+        panel.appendChild(note(S.search_none));
+        return;
+      }
+      const words = query.toLowerCase().split(' ').filter(Boolean);
+      const list = h('div', { class: 'hits', role: 'list' });
+      data.hits.forEach(function (hit) {
+        const name = hit.label || hit.name;
+        const where = [S.app_title].concat(hit.trail).join(' / ');
+        const row = h('div', { class: 'hit', role: 'listitem' });
+        row.dataset.path = hit.path;
+        row.dataset.shown = name;
+        const link = h('a', { class: 'hit-name', href: pathHash(hit.dir ? hit.path : hit.folder), title: name }, marked(name, words));
+        link.addEventListener('click', function (e) {
+          // Ctrl, Shift or the middle button open the folder in a new tab as usual.
+          if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+          e.preventDefault();
+          go(hit);
+        });
+        row.appendChild(h('span', { class: 'hit-icon' }, ico('t_' + hit.kind, 'ft ft-' + hit.kind)));
+        row.appendChild(h('span', { class: 'hit-text' }, link,
+          hit.title ? h('span', { class: 'caption', text: hit.title }) : null,
+          h('span', { class: 'hit-where', text: hit.dir ? where : where + ' · ' + fmtSize(hit.size) })));
+        const tools = h('span', { class: 'hit-tools' });
+        if (hit.kind === 'audio') {
+          tools.appendChild(h('button', { class: 'icon-btn hit-play', type: 'button', onclick: function () { listen(hit); } }));
+        }
+        tools.appendChild(h('button', {
+          class: 'btn hit-go', type: 'button', title: S.search_go, 'aria-label': S.search_go + ': ' + name,
+          onclick: function () { go(hit); },
+        }, ico('t_folder'), h('span', { class: 'hit-go-text', text: S.search_go })));
+        row.appendChild(tools);
+        row.appendChild(h('span', { class: 'hit-progress' }));
+        list.appendChild(row);
+      });
+      panel.appendChild(list);
+      if (data.partial) panel.appendChild(note(S.search_partial));
+      else if (data.total > data.hits.length) panel.appendChild(note(t('search_more', { shown: data.hits.length, total: data.total })));
+      paintPlaying();
+    }
+
+    function ask() {
+      clearTimeout(timer);
+      const query = input.value.trim().split(' ').filter(Boolean).join(' ');
+      if (query.length < SEARCH_MIN) {
+        token++;
+        asked = '';
+        panel.textContent = '';
+        hide();
+        return;
+      }
+      if (query === asked) {
+        if (!isOpen()) show();
+        return;
+      }
+      const mine = ++token;
+      api('GET', '/api/search?q=' + encodeURIComponent(query)).then(function (data) {
+        if (mine !== token || !panel) return;
+        asked = query;
+        render(query, data);
+      }, function (e) {
+        if (mine !== token || !panel) return;
+        asked = '';
+        panel.textContent = '';
+        panel.appendChild(note(errText(e)));
+        show();
+      });
+    }
+
+    // Arrow keys walk through what was found.
+    function step(from, by) {
+      const names = Array.prototype.slice.call(panel.querySelectorAll('.hit-name'));
+      const at = names.indexOf(from) + by;
+      if (at < 0) input.focus();
+      else if (at < names.length) names[at].focus();
+    }
+
+    // Clicks beside the box and a move to another page close the list.
+    document.addEventListener('pointerdown', function (e) {
+      if (!wrap || !isOpen() || wrap.contains(e.target)) return;
+      hide();
+    });
+    window.addEventListener('hashchange', function () {
+      if (panel) close();
+    });
+
+    return {
+      quiet: quiet,
+      // Builds the box for the header: the button that opens it on a phone,
+      // and the box itself.
+      mount: function (header) {
+        top = header;
+        token++;
+        asked = '';
+        playing = null;
+        input = h('input', {
+          class: 'input search-input', type: 'text', name: 'search', inputmode: 'search', enterkeyhint: 'search',
+          placeholder: S.search_placeholder, 'aria-label': S.search_label, maxlength: '100',
+          autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+        });
+        clearBtn = h('button', {
+          class: 'icon-btn search-clear', type: 'button', title: S.search_clear, 'aria-label': S.search_clear, hidden: true,
+          onclick: clear,
+        }, ico('close'));
+        panel = h('div', { class: 'search-panel', hidden: true });
+        wrap = h('div', { class: 'search', role: 'search' },
+          h('div', { class: 'search-box' }, ico('search', 'search-ico'), input, clearBtn, panel));
+        const opener = h('button', {
+          class: 'icon-btn search-toggle', type: 'button', title: S.search_label, 'aria-label': S.search_label,
+          onclick: function () {
+            if (top.classList.toggle('searching')) input.focus();
+            else close();
+          },
+        }, ico('search'));
+        input.addEventListener('input', function () {
+          clearBtn.hidden = input.value === '';
+          clearTimeout(timer);
+          timer = setTimeout(ask, SEARCH_DELAY);
+        });
+        input.addEventListener('focus', function () {
+          if (asked && panel.childNodes.length) show();
+        });
+        input.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter') {
+            ask();
+          } else if (e.key === 'Escape') {
+            if (isOpen()) hide();
+            else if (input.value) clear();
+            else close();
+          } else if (e.key === 'ArrowDown' && isOpen()) {
+            const first = panel.querySelector('.hit-name');
+            if (first) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        });
+        panel.addEventListener('keydown', function (e) {
+          const name = e.target.closest('.hit') && e.target.closest('.hit').querySelector('.hit-name');
+          if (e.key === 'Escape') {
+            hide();
+            input.focus();
+          } else if (name && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault();
+            step(name, e.key === 'ArrowDown' ? 1 : -1);
+          }
+        });
+        return { opener: opener, box: wrap };
+      },
+    };
+  })();
 
   // ------------------------------------------------------------ audio player
   // Shown above the list of a folder that holds audio files (a stray text
@@ -948,7 +1299,10 @@
       if (isPlaying() && Date.now() - lastSave > PLAYER_SAVE_MS) save();
     });
     audio.addEventListener('durationchange', paint);
-    audio.addEventListener('play', paint);
+    audio.addEventListener('play', function () {
+      search.quiet(); // one sound at a time
+      paint();
+    });
     audio.addEventListener('pause', function () {
       paint();
       if (!audio.ended) save();
@@ -1063,6 +1417,10 @@
       mount: mount,
       stop: stop,
       dir: function () { return dir; },
+      // Pauses the playback when something else is about to sound.
+      hush: function () {
+        if (dir !== null && !audio.paused) audio.pause();
+      },
       // Plays this file of the open folder; false when the player is not on.
       playName: function (name) {
         if (dir === null || dir !== st.path) return false;
@@ -1164,7 +1522,9 @@
       e.preventDefault();
       openEntry(entry);
     });
-    const sub = entry.dir ? S.folder_label : fmtSize(entry.size);
+    // A folder: the size of everything in it, once it is counted.
+    const size = entry.dir && entry.size == null ? null : fmtSize(entry.size);
+    const sub = entry.dir ? S.folder_label + (size ? ' · ' + size : '') : size;
     row.appendChild(h('span', { class: 'c-name' },
       h('span', { class: 'name-line' }, link,
         entry.kind === 'unknown'
@@ -1174,11 +1534,12 @@
           }, 'i')
           : null,
         entry.via ? h('span', { class: 'via-chip', title: t('via_title', { name: entry.via }), text: entry.via }) : null,
-        privateChip(entry)),
+        privateChip(entry),
+        countChip(entry)),
       entry.title ? h('span', { class: 'caption', text: entry.title }) : null,
       h('span', { class: 'sub', text: sub + ' · ' + fmtDate(entry.mtime) })));
 
-    row.appendChild(h('span', { class: 'c-size', text: entry.dir ? '—' : fmtSize(entry.size) }));
+    row.appendChild(h('span', { class: 'c-size', text: size || '—' }));
     row.appendChild(h('span', { class: 'c-date', text: fmtDate(entry.mtime) }));
     row.appendChild(h('span', { class: 'c-more' },
       h('button', {
@@ -1402,7 +1763,8 @@
 
     const facts = h('dl', { class: 'info' });
     facts.appendChild(infoRow(S.props_type, entry.dir ? S.kinds.folder : S.kinds[entry.kind] + (entry.mime ? ' · ' + entry.mime : '')));
-    if (!entry.dir) facts.appendChild(infoRow(S.props_size, fmtSize(entry.size) + (entry.size >= 1024 ? ' (' + entry.size.toLocaleString(S.locale) + ' ' + S.units[0] + ')' : '')));
+    if (entry.size != null) facts.appendChild(infoRow(S.props_size, fmtSize(entry.size) + (entry.size >= 1024 ? ' (' + entry.size.toLocaleString(S.locale) + ' ' + S.units[0] + ')' : '')));
+    if (entry.dir && entry.files != null) facts.appendChild(infoRow(S.props_files, entry.files.toLocaleString(S.locale)));
     if (entry.label) facts.appendChild(infoRow(S.props_disk_name, entry.name));
     if (entry.ctime) facts.appendChild(infoRow(S.props_created, fmtDate(entry.ctime)));
     if (entry.mtime) facts.appendChild(infoRow(S.props_modified, fmtDate(entry.mtime)));

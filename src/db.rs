@@ -71,6 +71,30 @@ CREATE TABLE IF NOT EXISTS listen (
 -- Secret keys the administrator makes for programs (Claude Code and the
 -- like). A program with a key works on the administrator's behalf: it reads,
 -- and with can_write it also creates. Only the SHA-256 of a key is stored.
+-- Every file and folder of the storage as found on disk (see index.rs).
+-- path: as on disk; parent: the folder it lies in, '' for the top;
+-- name_lc: the name in lower case, for the search.
+CREATE TABLE IF NOT EXISTS storage_index (
+    path    TEXT PRIMARY KEY,
+    parent  TEXT NOT NULL,
+    name_lc TEXT NOT NULL,
+    dir     INTEGER NOT NULL,
+    size    INTEGER NOT NULL,
+    mtime   INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS storage_index_parent ON storage_index(parent);
+
+-- Size and number of files of every folder with everything below it, as
+-- counted last (see index.rs). path: lower case, '' is the storage itself.
+-- own_*: the files lying directly in the folder.
+CREATE TABLE IF NOT EXISTS folder_totals (
+    path      TEXT PRIMARY KEY,
+    size      INTEGER NOT NULL,
+    files     INTEGER NOT NULL,
+    own_size  INTEGER NOT NULL,
+    own_files INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS agent_keys (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     name      TEXT NOT NULL,
@@ -304,6 +328,14 @@ pub fn parent_of(path: &str) -> &str {
 pub fn get_meta(conn: &Connection, path: &str) -> rusqlite::Result<Option<MetaRow>> {
     conn.query_row(&format!("SELECT {META_COLUMNS} FROM meta WHERE path = ?1"), [path], |r| meta_row(r, 0))
         .optional()
+}
+
+/// All stored metadata, keyed by full relative path. For the search, which
+/// walks the whole storage.
+pub fn all_meta(conn: &Connection) -> rusqlite::Result<HashMap<String, MetaRow>> {
+    let mut stmt = conn.prepare(&format!("SELECT path, {META_COLUMNS} FROM meta"))?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, meta_row(r, 1)?)))?;
+    rows.collect()
 }
 
 /// Metadata of the direct children of a folder, keyed by full relative path.
@@ -593,4 +625,119 @@ mod tests {
         set_meta_upload(&conn, "Backups/x.zip", "@admin", Some("Claude Code"), None).unwrap();
         assert_eq!(get_meta(&conn, "Backups/x.zip").unwrap().unwrap().via.as_deref(), Some("Claude Code"));
     }
+}
+
+// ---------------------------------------------------------- storage index
+
+/// One file or folder of the storage as the index knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexRow {
+    /// Path inside the storage, as on disk.
+    pub path: String,
+    pub dir: bool,
+    /// Bytes of a file; 0 for a folder (its totals are in `folder_totals`).
+    pub size: u64,
+    pub mtime: i64,
+}
+
+/// One row of `folder_totals`: path, size, files, own size, own files.
+pub type TotalRow = (String, u64, u64, u64, u64);
+
+fn index_row(r: &rusqlite::Row) -> rusqlite::Result<IndexRow> {
+    Ok(IndexRow { path: r.get(0)?, dir: r.get::<_, i64>(1)? != 0, size: r.get::<_, i64>(2)?.max(0) as u64, mtime: r.get(3)? })
+}
+
+/// The bounds of everything below a folder: paths from `<folder>/` up to,
+/// not including, `<folder>0` (the character after the slash).
+fn below(folder: &str) -> (String, String) {
+    (format!("{folder}/"), format!("{folder}0"))
+}
+
+pub fn index_clear(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch("DELETE FROM storage_index; DELETE FROM folder_totals;")
+}
+
+pub fn index_put(conn: &mut Connection, rows: &[IndexRow]) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR REPLACE INTO storage_index(path, parent, name_lc, dir, size, mtime) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for row in rows {
+            let name = row.path.rsplit('/').next().unwrap_or(&row.path).to_lowercase();
+            stmt.execute(params![row.path, parent_of(&row.path), name, row.dir as i64, row.size as i64, row.mtime])?;
+        }
+    }
+    tx.commit()
+}
+
+pub fn index_get(conn: &Connection, path: &str) -> rusqlite::Result<Option<IndexRow>> {
+    conn.query_row("SELECT path, dir, size, mtime FROM storage_index WHERE path = ?1", [path], index_row).optional()
+}
+
+/// What lies directly in a folder.
+pub fn index_children(conn: &Connection, folder: &str) -> rusqlite::Result<Vec<IndexRow>> {
+    let mut stmt = conn.prepare_cached("SELECT path, dir, size, mtime FROM storage_index WHERE parent = ?1")?;
+    let rows = stmt.query_map([folder], index_row)?;
+    rows.collect()
+}
+
+/// Every known folder with its time of change.
+pub fn index_folders(conn: &Connection) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare("SELECT path, mtime FROM storage_index WHERE dir = 1")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+/// Forgets an item and, for a folder, everything below it.
+pub fn index_drop(conn: &Connection, path: &str) -> rusqlite::Result<()> {
+    let (from, to) = below(path);
+    conn.execute("DELETE FROM storage_index WHERE path = ?1 OR (path >= ?2 AND path < ?3)", params![path, from, to])?;
+    Ok(())
+}
+
+/// Gives every item below `start` (empty: everywhere) whose name on disk
+/// has `word` (lower case) in it.
+pub fn index_find(conn: &Connection, word: &str, start: &str, take: &mut dyn FnMut(IndexRow)) -> rusqlite::Result<()> {
+    let (from, to) = if start.is_empty() { (String::new(), "\u{10FFFF}".to_string()) } else { below(start) };
+    let mut stmt = conn.prepare_cached(
+        "SELECT path, dir, size, mtime FROM storage_index WHERE instr(name_lc, ?1) > 0 AND path >= ?2 AND path < ?3",
+    )?;
+    let mut rows = stmt.query(params![word, from, to])?;
+    while let Some(row) = rows.next()? {
+        take(index_row(row)?);
+    }
+    Ok(())
+}
+
+pub fn totals_load(conn: &Connection) -> rusqlite::Result<Vec<TotalRow>> {
+    let mut stmt = conn.prepare("SELECT path, size, files, own_size, own_files FROM folder_totals")?;
+    let rows = stmt.query_map([], |r| {
+        let n = |at: usize| r.get::<_, i64>(at).map(|v| v.max(0) as u64);
+        Ok((r.get(0)?, n(1)?, n(2)?, n(3)?, n(4)?))
+    })?;
+    rows.collect()
+}
+
+pub fn totals_put(conn: &mut Connection, rows: &[TotalRow]) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR REPLACE INTO folder_totals(path, size, files, own_size, own_files) VALUES(?1, ?2, ?3, ?4, ?5)",
+        )?;
+        for (path, size, files, own_size, own_files) in rows {
+            stmt.execute(params![path, *size as i64, *files as i64, *own_size as i64, *own_files as i64])?;
+        }
+    }
+    tx.commit()
+}
+
+/// Forgets the totals of folders that are gone (lower case), with the
+/// folders below them.
+pub fn totals_drop(conn: &Connection, gone: &[String]) -> rusqlite::Result<()> {
+    for folder in gone {
+        let (from, to) = below(folder);
+        conn.execute("DELETE FROM folder_totals WHERE path = ?1 OR (path >= ?2 AND path < ?3)", params![folder, from, to])?;
+    }
+    Ok(())
 }

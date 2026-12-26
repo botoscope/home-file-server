@@ -4,6 +4,7 @@
 
 #[macro_use]
 mod logger;
+mod index;
 mod mailbox;
 mod access;
 mod agent;
@@ -17,6 +18,7 @@ mod mdns;
 mod server;
 mod service;
 mod state;
+mod search;
 mod tunnel;
 mod types;
 

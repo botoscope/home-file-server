@@ -722,6 +722,17 @@ video.viewer-media { width: 100%; height: 100%; background: #000; }
 /* -------------------------------------------------- private folders */
 
 .private-chip { background: var(--accent); color: #fff; }
+/* How many files a folder holds. */
+.count-chip {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #117a3e;
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .files-head .private-chip { margin-left: 6px; }
 .mailbox-state { margin: 12px 0 4px; font-weight: 600; }
 .mailbox-state.ok { color: var(--ok); }
@@ -755,3 +766,102 @@ video.viewer-media { width: 100%; height: 100%; background: #000; }
 .private-text { display: flex; flex-direction: column; }
 .private-title { font-weight: 500; }
 .private-text .field-hint { margin-top: 2px; }
+
+/* ------------------------------------------------------------------ search */
+/* The box stands in the very middle of the header, whatever is to its
+   left and right; the 500px are the room kept for the two sides. */
+.search {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  display: flex;
+  align-items: center;
+  width: min(520px, calc(100% - 500px));
+  height: 100%;
+  transform: translateX(-50%);
+}
+.top .settings-btn { margin-left: auto; }
+.search-box { position: relative; width: 100%; }
+.search-input { width: 100%; height: 38px; padding-left: 38px; padding-right: 40px; }
+.search-ico { position: absolute; left: 10px; top: 50%; display: flex; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.search-ico svg { width: 20px; height: 20px; }
+.search-clear { position: absolute; right: 2px; top: 50%; width: 34px; height: 34px; transform: translateY(-50%); }
+.search-toggle { display: none; }
+.search-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  max-height: min(70vh, 560px);
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+.search-note { padding: 12px 14px; font-size: 13.5px; color: var(--muted); }
+.hits + .search-note { border-top: 1px solid var(--line); }
+.hit {
+  position: relative;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  min-height: 58px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--line);
+}
+.hit:first-child { border-top: 0; }
+.hit:hover, .hit:focus-within { background: var(--hover); }
+.hit-icon { display: flex; }
+.hit-text { display: flex; flex-direction: column; min-width: 0; }
+.hit-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 550; text-decoration: none; }
+.hit-name:hover { color: var(--accent); }
+.hit-name mark { border-radius: 3px; background: var(--accent-soft); color: inherit; }
+.hit-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
+.hit-tools { display: flex; align-items: center; gap: 4px; padding-left: 6px; }
+.hit-play { color: var(--accent); }
+.hit-go { height: 34px; padding: 0 10px; gap: 6px; font-size: 13px; }
+.hit-go .ico svg { width: 18px; height: 18px; }
+.hit.playing .hit-name { color: var(--accent); }
+.hit-progress { position: absolute; left: 0; bottom: 0; width: 0; height: 2px; background: var(--accent); }
+
+/* The row a person came to from the search. */
+.row.flash { animation: flash-row 2.6s ease-out; }
+@keyframes flash-row {
+  0%, 40% { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+  100% { background: transparent; box-shadow: inset 3px 0 0 transparent; }
+}
+
+@media (max-width: 640px) {
+  /* On a phone the box opens under the header with the button next to the gear. */
+  .search-toggle { display: inline-flex; margin-left: auto; }
+  .top .settings-btn { margin-left: 0; }
+  .search {
+    display: none;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: var(--top);
+    width: auto;
+    height: auto;
+    transform: none;
+    padding: 8px;
+    border-bottom: 1px solid var(--line);
+    background: var(--card);
+    box-shadow: 0 8px 18px rgba(18, 26, 44, .10);
+  }
+  .top.searching .search { display: block; }
+  .top.searching .search-toggle { background: var(--accent-soft); color: var(--accent); }
+  .search-input { height: 44px; font-size: 16px; }
+  /* The list of hits is a part of the box here, so the two signs keep to
+     the middle of the input, not of the whole box. */
+  .search-ico, .search-clear { top: 22px; }
+  .search-clear { width: 40px; height: 40px; }
+  .search-panel { position: static; max-height: calc(100vh - var(--top) - 76px); margin-top: 8px; border-radius: 10px; box-shadow: none; }
+  .hit { padding: 6px 4px 6px 8px; }
+  .hit-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }
+  .hit-go { width: 40px; height: 40px; padding: 0; }
+  .hit-go-text { display: none; }
+}

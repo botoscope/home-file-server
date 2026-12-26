@@ -123,6 +123,19 @@ impl Privacy {
         self.folders.iter().any(|(path, _)| lower == *path || lower.starts_with(&format!("{path}/")))
     }
 
+    /// Private folders of other people below the path (lower case), each
+    /// counted once: a private folder inside another one is left out.
+    pub fn foreign_below(&self, real: &str, user: &Principal) -> Vec<&str> {
+        let prefix = format!("{}/", real.to_lowercase());
+        let foreign: Vec<&str> = self
+            .folders
+            .iter()
+            .filter(|(path, owner)| !Self::allowed(owner, user) && (real.is_empty() || path.starts_with(&prefix)))
+            .map(|(path, _)| path.as_str())
+            .collect();
+        foreign.iter().filter(|path| !foreign.iter().any(|other| path.starts_with(&format!("{other}/")))).copied().collect()
+    }
+
     /// Somewhere below the path there is a private folder of somebody else.
     /// Such a folder must not be deleted, moved or renamed with its parent.
     pub fn holds_foreign(&self, real: &str, user: &Principal) -> bool {

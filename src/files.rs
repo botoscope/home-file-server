@@ -162,6 +162,10 @@ fn unix_secs(time: io::Result<SystemTime>) -> i64 {
 
 // ----------------------------------------------------------------- listing
 
+/// After a change made through the server a listing waits this long at
+/// most for the totals of the folders to follow it.
+const LIST_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// Lists a folder straight from disk and attaches the stored metadata.
 /// Runs on a blocking thread.
 pub fn list_dir(state: &AppState, root: &Path, rel: &str) -> ApiResult<Value> {
@@ -175,12 +179,16 @@ pub fn list_dir(state: &AppState, root: &Path, rel: &str) -> ApiResult<Value> {
             return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "root_unavailable"));
         }
     }
+    // Right after an upload or a delete the totals of the folders follow.
+    state.index.settle(LIST_WAIT);
     let dir = abs(root, rel);
     let reader = std::fs::read_dir(&dir)?;
     let metas = db::children_meta(&state.db(), rel)?;
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut entries = Vec::new();
+    // What lies directly in this folder, to compare with what was counted.
+    let (mut own_size, mut own_files, mut uncounted) = (0u64, 0u64, false);
     for entry in reader.flatten() {
         let Ok(name) = entry.file_name().into_string() else { continue };
         let Ok(md) = entry.metadata() else { continue };
@@ -197,10 +205,20 @@ pub fn list_dir(state: &AppState, root: &Path, rel: &str) -> ApiResult<Value> {
         let path = join_rel(rel, &name);
         let (kind, mime) = if md.is_dir() { (Kind::Folder, "") } else { types::classify(&name) };
         let meta = metas.get(&path).cloned().unwrap_or_default();
+        // A folder: the size and the number of files of everything in it,
+        // when they are counted already (see index.rs).
+        let total = if md.is_dir() { state.index.total(&path) } else { None };
+        if md.is_dir() {
+            uncounted |= total.is_none();
+        } else if md.is_file() {
+            own_size += md.len();
+            own_files += 1;
+        }
         entries.push(json!({
             "name": name,
             "dir": md.is_dir(),
-            "size": if md.is_dir() { 0 } else { md.len() },
+            "size": if md.is_dir() { json!(total.map(|t| t.size)) } else { json!(md.len()) },
+            "files": total.map(|t| t.files),
             "mtime": unix_secs(md.modified()),
             "ctime": unix_secs(md.created()),
             "kind": kind.as_str(),
@@ -217,6 +235,9 @@ pub fn list_dir(state: &AppState, root: &Path, rel: &str) -> ApiResult<Value> {
         }));
         seen.insert(path);
     }
+
+    // Files copied in or taken away behind the server's back show here.
+    state.index.seen(rel, own_size, own_files, !uncounted);
 
     // Metadata of items that disappeared from disk is dropped.
     let gone: Vec<String> = metas.keys().filter(|p| !seen.contains(*p)).cloned().collect();

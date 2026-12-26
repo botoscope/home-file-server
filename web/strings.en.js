@@ -90,6 +90,9 @@ const S = {
   new_folder_hint: 'The name can be in any language and can be changed at any time. On disk the folder gets a short Latin name.',
   rename_folder_hint: 'This changes the name people see. The name of the folder on disk stays the same.',
   private_chip: 'Private',
+  files_count: { one: '{n} file', few: '{n} files', many: '{n} files', other: '{n} files' },
+  files_count_title: 'Files in this folder, the folders inside it included',
+  props_files: 'Files inside',
   private_label: 'Private folder',
   private_hint_user: 'Only you and the administrator see the folder and what is in it. For everybody else it is not there.',
   private_hint_admin: 'Only the administrator sees the folder and what is in it. For everybody else it is not there.',
@@ -230,6 +233,13 @@ const S = {
   player_seek: 'Place in the recording',
   player_count: '{n} of {total}',
   player_error: 'This file could not be played.',
+  search_label: 'Search',
+  search_placeholder: 'Search by name',
+  search_clear: 'Clear the search',
+  search_none: 'Nothing found.',
+  search_more: 'The first {shown} of {total} are shown. Add a word to narrow the search.',
+  search_partial: 'The storage is still being read: not everything is found yet.',
+  search_go: 'Go to folder',
 
   // Uploads
   uploads_title: 'Uploads',

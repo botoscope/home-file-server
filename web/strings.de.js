@@ -88,6 +88,9 @@ const S = {
   new_folder_hint: 'Der Name kann in jeder Sprache sein und jederzeit geändert werden. Auf der Festplatte erhält der Ordner einen kurzen Namen in lateinischen Buchstaben.',
   rename_folder_hint: 'Das ändert den angezeigten Namen. Der Name des Ordners auf der Festplatte bleibt gleich.',
   private_chip: 'Privat',
+  files_count: { one: '{n} Datei', few: '{n} Dateien', many: '{n} Dateien', other: '{n} Dateien' },
+  files_count_title: 'Dateien in diesem Ordner, einschließlich aller Unterordner',
+  props_files: 'Enthaltene Dateien',
   private_label: 'Privater Ordner',
   private_hint_user: 'Nur Sie und der Administrator sehen den Ordner und seinen Inhalt. Für alle anderen gibt es ihn nicht.',
   private_hint_admin: 'Nur der Administrator sieht den Ordner und seinen Inhalt. Für alle anderen gibt es ihn nicht.',
@@ -228,6 +231,13 @@ const S = {
   player_seek: 'Stelle in der Aufnahme',
   player_count: '{n} von {total}',
   player_error: 'Diese Datei konnte nicht abgespielt werden.',
+  search_label: 'Suche',
+  search_placeholder: 'Nach Namen suchen',
+  search_clear: 'Suche leeren',
+  search_none: 'Nichts gefunden.',
+  search_more: 'Angezeigt werden die ersten Treffer: {shown} von {total}. Ergänzen Sie ein Wort, um die Suche einzugrenzen.',
+  search_partial: 'Der Speicher wird noch eingelesen: Noch wird nicht alles gefunden.',
+  search_go: 'Zum Ordner',
 
   // Uploads
   uploads_title: 'Uploads',

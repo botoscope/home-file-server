@@ -135,6 +135,23 @@ a device a local name of your own.
 - **A big upload from a phone breaks when the screen turns off.** Phones cut the network of a browser in the
   background. Keep the page open and the screen on until it finishes.
 
+## Search and folder sizes
+
+- **Folders show a dash instead of a size, and the search says the storage is still being read.** The server is
+  reading the storage for the first time (or after the storage folder was changed). `fserver.log` has
+  `index: taking in the storage ...` at the start and `index: the storage is taken in: N files in M folders ...` at the
+  end. A big disk takes a while, because the reading gives way to every other program on purpose.
+- **A file put there with Explorer is not found or not counted.** Files and folders with the "hidden" or "system"
+  attribute are left out everywhere, and links to other folders are not followed. Otherwise open the folder on the
+  page: the server reads a folder again when it sees that the list differs from what it had written down.
+- **`index: changes in ... cannot be listened to` in the log.** Windows refused to report changes for that folder
+  (some network drives do). Everything still works, but files put there outside the page are noticed only when their
+  folder is opened on the page or at the next start of the server.
+- **`index: too many changes at once` in the log.** A program changed more files in one go than Windows could report.
+  Nothing is lost on disk; the folders concerned are put right when they are opened or at the next start.
+- **The search finds a file by its Latin name and by the name on the page, but not by a word from inside it.** The
+  search looks at names and titles only.
+
 ## Sign-in
 
 - **"Too many attempts".** Five wrong PINs from one device pause sign-in from that device for a minute. Wait.

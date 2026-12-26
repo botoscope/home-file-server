@@ -45,6 +45,8 @@ pub struct AppState {
     pub agent: crate::agent::AgentState,
     /// The mailbox on a trusted server and its visitor (see mailbox.rs).
     pub mailbox: crate::mailbox::MailboxState,
+    /// What the storage holds, kept ready (see index.rs).
+    pub index: crate::index::Index,
     pub mdns: Mutex<Mdns>,
     pub port: AtomicU16,
     setup_done: AtomicBool,
@@ -62,6 +64,7 @@ impl AppState {
             upload_failures: Mutex::new(VecDeque::new()),
             agent: Default::default(),
             mailbox: Default::default(),
+            index: Default::default(),
             mdns: Mutex::new(Mdns::disabled()),
             port: AtomicU16::new(0),
             setup_done: AtomicBool::new(setup_done),

@@ -88,6 +88,9 @@ const S = {
   new_folder_hint: 'Le nom peut être écrit dans n’importe quelle langue et modifié à tout moment. Sur le disque, le dossier reçoit un nom court en lettres latines.',
   rename_folder_hint: 'Cela change le nom affiché. Le nom du dossier sur le disque reste le même.',
   private_chip: 'Privé',
+  files_count: { one: '{n} fichier', few: '{n} fichiers', many: '{n} de fichiers', other: '{n} fichiers' },
+  files_count_title: 'Fichiers de ce dossier, y compris ceux des dossiers qu’il contient',
+  props_files: 'Fichiers contenus',
   private_label: 'Dossier privé',
   private_hint_user: 'Seuls vous et l’administrateur voyez le dossier et son contenu. Pour les autres, il n’existe pas.',
   private_hint_admin: 'Seul l’administrateur voit le dossier et son contenu. Pour les autres, il n’existe pas.',
@@ -228,6 +231,13 @@ const S = {
   player_seek: 'Position dans l’enregistrement',
   player_count: '{n} sur {total}',
   player_error: 'Impossible de lire ce fichier.',
+  search_label: 'Rechercher',
+  search_placeholder: 'Rechercher par nom',
+  search_clear: 'Effacer la recherche',
+  search_none: 'Aucun résultat.',
+  search_more: 'Résultats affichés : {shown} sur {total}. Ajoutez un mot pour affiner la recherche.',
+  search_partial: 'Le stockage est encore en cours de lecture : les résultats peuvent être incomplets.',
+  search_go: 'Voir le dossier',
 
   // Uploads
   uploads_title: 'Envois',

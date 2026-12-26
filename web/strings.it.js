@@ -88,6 +88,9 @@ const S = {
   new_folder_hint: 'Il nome può essere in qualsiasi lingua e si può cambiare quando vuoi. Sul disco la cartella riceve un nome breve in lettere latine.',
   rename_folder_hint: 'Cambia il nome che vedono le persone. Il nome della cartella sul disco resta lo stesso.',
   private_chip: 'Privata',
+  files_count: { one: '{n} file', few: '{n} file', many: '{n} file', other: '{n} file' },
+  files_count_title: 'File in questa cartella, compresi quelli nelle cartelle al suo interno',
+  props_files: 'File contenuti',
   private_label: 'Cartella privata',
   private_hint_user: 'Solo tu e l’amministratore vedete la cartella e il suo contenuto. Per tutti gli altri non esiste.',
   private_hint_admin: 'Solo l’amministratore vede la cartella e il suo contenuto. Per tutti gli altri non esiste.',
@@ -228,6 +231,13 @@ const S = {
   player_seek: 'Punto della registrazione',
   player_count: '{n} di {total}',
   player_error: 'Non è stato possibile riprodurre questo file.',
+  search_label: 'Cerca',
+  search_placeholder: 'Cerca per nome',
+  search_clear: 'Cancella la ricerca',
+  search_none: 'Nessun risultato.',
+  search_more: 'Primi risultati mostrati: {shown} di {total}. Aggiungi una parola per restringere la ricerca.',
+  search_partial: 'Lo spazio di archiviazione è ancora in fase di lettura: per ora non si trova tutto.',
+  search_go: 'Vai alla cartella',
 
   // Uploads
   uploads_title: 'Caricamenti',

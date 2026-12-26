@@ -37,6 +37,7 @@ fn router(state: Shared) -> Router {
         .route("/api/login", post(api::login))
         .route("/api/logout", post(api::logout))
         .route("/api/list", get(api::list))
+        .route("/api/search", get(api::search))
         .route("/api/mkdir", post(api::mkdir))
         .route("/api/rename", post(api::rename))
         .route("/api/move", post(api::move_items))
@@ -64,12 +65,14 @@ fn router(state: Shared) -> Router {
         .route("/api/agent/help", get(agent::help))
         .route("/api/agent/whoami", get(agent::whoami))
         .route("/api/agent/list", get(agent::list))
+        .route("/api/agent/search", get(agent::search))
         .route("/api/agent/mkdir", post(agent::mkdir))
         .route("/api/agent/upload", put(agent::upload).layer(DefaultBodyLimit::disable()))
         .route("/api/agent/download", get(agent::download))
         .route("/api/agent/describe", post(agent::describe))
         .fallback(api::not_found)
         .layer(middleware::from_fn(no_store_for_api))
+        .layer(middleware::from_fn_with_state(state.clone(), crate::index::watch))
         .with_state(state)
 }
 
@@ -142,6 +145,7 @@ where
     state.port.store(port, Ordering::Relaxed);
     crate::log_info!("listening on {ip}:{port}");
     crate::mailbox::start(state.clone());
+    crate::index::start(state.clone());
 
     let app = router(state.clone());
     let (stop_tx, stop_rx) = watch::channel(false);

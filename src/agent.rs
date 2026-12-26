@@ -138,6 +138,7 @@ pub(crate) fn explain(code: &str) -> &'static str {
         "not_found" => "Not found: there is no such file or folder on the home server.",
         "bad_name" => "The name is not allowed. A name cannot contain \\ / : * ? \" < > | or end with a dot or a space.",
         "bad_path" => "The path is not allowed. Use a path relative to the storage root with forward slashes and no '..'.",
+        "bad_query" => "The search query must be 2 to 100 characters: a word or a part of the name you look for.",
         "is_folder" => "This is a folder. Only single files can be downloaded: list the folder and fetch its files one by one.",
         "is_file" => "A file with this name is in the way, a folder cannot be created there.",
         "exists" => "Something with this name already exists there.",
@@ -226,7 +227,19 @@ ADDRESSES (paths are relative to the storage root, forward slashes)
   GET  {base}/api/agent/whoami
        What this key may do: "read only" or "read and create".
   GET  {base}/api/agent/list?path=<folder>
-       Files and folders of one folder (empty path = the root).
+       Files and folders of one folder (empty path = the root). A folder
+       comes with "size" (bytes) and "files" (their number) of everything
+       inside it, folders below included; a folder counted for the first
+       time has them a few seconds later.
+  GET  {base}/api/agent/search?q=<words>
+       Finds files and folders by name in the whole storage, the best first.
+       Every word of q has to be in the name (the one on disk, the one people
+       see, or the title); case does not matter. Optional: &path=<folder> to
+       look only inside it, &limit=<n> (100 by default, 500 at most).
+       Answer: {"count": <all that matched>, "entries": [{"path", "name",
+       "folder", "type", "size", "modified", "shown_as", "title"}]}.
+       Use "path" of an entry for download, "folder" for list. Prefer this to
+       walking folders with list when you look for something by name.
   POST {base}/api/agent/mkdir            JSON body: {"path": "Backups/site"}
        Creates the folder with missing parents. Fine if it exists.
   PUT  {base}/api/agent/upload?folder=<folder>&name=<file name>
@@ -330,8 +343,13 @@ pub async fn list(State(state): State<Shared>, headers: HeaderMap, Query(query):
                 "type": if is_dir { "folder" } else { "file" },
                 "modified": iso_utc(e["mtime"].as_i64().unwrap_or(0)),
             });
-            if !is_dir {
+            // A folder has them when they are counted already: everything
+            // inside it, with the folders below.
+            if !e["size"].is_null() {
                 item["size"] = e["size"].clone();
+            }
+            if is_dir && !e["files"].is_null() {
+                item["files"] = e["files"].clone();
             }
             for (from, to) in [("title", "title"), ("desc", "description"), ("up_by", "uploaded_by"), ("via", "uploaded_through"), ("label", "shown_as")] {
                 if e[from].as_str().is_some_and(|s| !s.is_empty()) {
@@ -344,6 +362,71 @@ pub async fn list(State(state): State<Shared>, headers: HeaderMap, Query(query):
     let mut out = json!({ "path": rel, "count": all.len(), "entries": entries });
     if all.len() > LIST_MAX {
         out["note"] = json!(format!("Only the first {LIST_MAX} entries are shown."));
+    }
+    Ok(Json(out))
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(default)]
+    path: String,
+    limit: Option<usize>,
+}
+
+const SEARCH_LIMIT: usize = 100;
+const SEARCH_LIMIT_MAX: usize = 500;
+
+/// `GET /api/agent/search?q=..&path=..&limit=..`
+pub async fn search(State(state): State<Shared>, headers: HeaderMap, Query(query): Query<SearchQuery>) -> AgentResult {
+    agent(&state, &headers)?;
+    let words = crate::search::words(&query.q)?;
+    let root = state.root()?;
+    // The true spelling of the folder, as the listing gives it.
+    let start = crate::access::real_rel(&root, &clean_rel(&query.path)?)?;
+    if !abs(&root, &start).is_dir() {
+        return Err(ApiError::not_found().into());
+    }
+    let limit = query.limit.unwrap_or(SEARCH_LIMIT).clamp(1, SEARCH_LIMIT_MAX);
+    let task_state = state.clone();
+    let task_start = start.clone();
+    let found = tokio::task::spawn_blocking(move || crate::search::run(&task_state, &task_start, &words, limit, &|_| false))
+        .await
+        .map_err(ApiError::from)??;
+    let entries: Vec<Value> = found
+        .hits
+        .iter()
+        .map(|hit| {
+            let mut item = json!({
+                "path": hit.path,
+                "name": hit.name,
+                "folder": hit.folder,
+                "type": if hit.dir { "folder" } else { "file" },
+                "modified": iso_utc(hit.mtime),
+            });
+            if !hit.dir {
+                item["size"] = json!(hit.size);
+            }
+            if let Some(label) = hit.meta.label.as_deref().filter(|l| !l.is_empty()) {
+                item["shown_as"] = json!(label);
+            }
+            if !hit.meta.title.is_empty() {
+                item["title"] = json!(hit.meta.title);
+            }
+            if !hit.meta.description.is_empty() {
+                item["description"] = json!(hit.meta.description);
+            }
+            item
+        })
+        .collect();
+    let mut out = json!({ "query": query.q.trim(), "path": start, "count": found.total, "entries": entries });
+    if found.total > found.hits.len() {
+        out["note"] = json!(format!("Only the best {} of {} are shown. Make the query more exact or raise limit (up to {SEARCH_LIMIT_MAX}).", found.hits.len(), found.total));
+    }
+    if found.partial {
+        out["partial"] = json!(true);
+        out["note"] = json!("The storage is too large to look through all of it at once: search inside a folder with path=<folder>.");
     }
     Ok(Json(out))
 }
