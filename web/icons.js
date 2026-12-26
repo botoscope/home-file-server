@@ -56,6 +56,7 @@ const ICONS = (function () {
     user: ui('<circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/>'),
     log: ui('<path d="M8 6h12M8 12h12M8 18h12M4 6h.1M4 12h.1M4 18h.1"/>'),
     settings: ui('<path d="M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="17" r="2"/>'),
+    gear: ui('<circle cx="12" cy="12" r="2.4"/><circle cx="12" cy="12" r="6.3"/><path stroke-width="3.4" stroke-linecap="butt" d="M12 2.2v2.6M12 19.2v2.6M2.2 12h2.6M19.2 12h2.6M5.07 5.07l1.84 1.84M17.09 17.09l1.84 1.84M5.07 18.93l1.84-1.84M17.09 6.91l1.84-1.84"/>'),
     check: ui('<path d="M5 12.5l4.5 4.5L19 7.5"/>'),
     chev_right: ui('<path d="M9 6l6 6-6 6"/>'),
     chev_left: ui('<path d="M15 6l-6 6 6 6"/>'),

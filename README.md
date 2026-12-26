@@ -1,50 +1,203 @@
-# fserver
+# Home File Server (fserver)
 
-A home file server for Windows 10. One executable with the web interface
-inside; it runs as a Windows service and is used from a browser on the home
-network (`http://f.local`). It is not meant to be exposed to the internet.
+**Version 1.0.0**
+
+A file server for the home Wi-Fi. One Windows executable with the web interface inside: it runs as a Windows service,
+and everybody at home opens `http://f.local` in a browser on a computer or a phone to upload, view and download files.
+No client apps, no cloud, no account anywhere.
+
+It is made for a home network only. There is no HTTPS and it must not be exposed to the internet.
+
+![Folder with photos](docs/screenshots/folder.png)
+
+The interface speaks English, Russian, Ukrainian, Spanish, French, Italian and German. It opens in the language of the
+browser, and each person can pick another one in Settings (the gear at the top).
 
 ## What it does
 
-- Serves one folder on the computer (the storage folder). Folders in the
-  interface are real folders, files are plain files. Anything put there with
-  Explorer shows up by itself.
-- Sign-in by a single field: each person has a PIN, and the PIN tells who it
-  is. One admin with a separate super-password manages users and settings.
-- Rights are a set of flags (upload, create folders, rename, move, delete,
-  edit metadata). The interface offers two presets: read only and full access.
-- Upload with a button or drag and drop, several files at once, with progress
-  and speed. Files are written to disk as a stream, so size does not matter.
-- Photos open on the page, video plays with seeking (HTTP Range), text and PDF
-  open in a new tab. A video has a direct link for an external player.
-- A folder that holds audio files (one or two other files do not matter) gets
-  a player above the list: play, seek bar with time, previous and next, and it
-  goes on to the next file by itself. The file and the second where a person
-  stopped are kept on the server per person, so listening continues from the
-  same place on any device.
-- Select all with the checkbox in the list header, a range with Shift + click.
-- A broken upload says why: the server refused the file (with the reason),
-  the browser could not read it, or the connection was lost. The server log
-  has a line for every upload that did not finish.
-- Title and description for files and folders, kept across rename and move.
-- Action journal for the admin (upload, delete, rename, move, new folder).
-- Announces itself over mDNS as `f.local` (the name is a setting).
+- **One folder on the computer is the storage.** Folders on the page are real folders, files are plain files. Whatever
+  you put there with Explorer shows up on the page by itself, and the other way round.
+- **Seven languages**, chosen by each person in Settings; English when the browser asks for anything else.
+- **Sign-in with one field.** Each person gets a PIN, and the PIN alone tells who it is. One administrator with a
+  separate super-password manages people and settings. Rights are "read only" or "full access".
+- **Upload** with a button or by drag and drop, many files at once, with progress and speed. Files are written to disk
+  as they arrive, so size does not matter (tested with files over 3 GB from a phone).
+- **Drop a whole folder** onto the page (from Explorer or straight out of an opened zip archive): the same folder with
+  its subfolders and files appears on the server.
+- **Open in the browser:** photos, video with seeking, audio, text, PDF. A video has a direct link for an external player.
+- **Audio book player.** A folder with audio files gets a player above the list; it moves on to the next file by
+  itself and remembers, per person and on the server, the file and the second where they stopped. Start on the
+  computer, continue on the phone.
+- **Private folders.** Tick "Private folder" in the properties of a folder you created: from then on only you and the
+  administrator see it and can do anything with it. A folder the administrator makes private is for the administrator
+  alone. For everybody else the folder does not exist, in the list or by its address.
+- **Names in any language, Latin on disk.** Name a folder or upload a file in Cyrillic, Chinese or with any symbols:
+  people keep seeing that name on the page and get it back when they download, while on disk it becomes a short Latin
+  name (at most 64 characters) that every program, archive and file system handles: "Сімейний архів" is stored as
+  `Simeinii arkhiv`. Renaming a folder changes only the name people see; a taken name on disk silently gets a number.
+- **Title and description** for any file or folder; they survive rename and move.
+- **Select all / Shift + click** to move or delete many files at once.
+- **Action journal** for the administrator: who uploaded, deleted, renamed, moved what and when. Kept for three years.
+- **Keys for AI coding agents.** The administrator can make a secret key for a program such as Claude Code. With it
+  the program can read the storage and, if allowed, create folders and upload files (for example a backup of a
+  project), but never delete, rename or move. Everything it stores is marked "through Claude Code".
+- **Finds itself on the network** as `f.local` (mDNS), including from Android phones. The name is a setting.
+- A broken upload says why (the server refused it and for what reason, the browser could not read the file, the
+  connection was lost), and the server log has a line for it.
+
+| Audio book player | On a phone |
+|---|---|
+| ![Player](docs/screenshots/player.png) | <img src="docs/screenshots/phone-player.png" width="280" alt="Player on a phone"> |
+
+| Private folders | Files stored by Claude Code |
+|---|---|
+| ![Private folders](docs/screenshots/private.png) | ![Backups](docs/screenshots/claude-code-files.png) |
+
+| Sign-in | People and their rights |
+|---|---|
+| ![Sign-in](docs/screenshots/sign-in.png) | ![People](docs/screenshots/users.png) |
+
+![Action journal](docs/screenshots/journal.png)
+
+![Language in the settings](docs/screenshots/language.png)
+
+## Install
+
+You need a Windows 10 or 11 computer (64-bit) that stays on at home. There is no ready-made download yet: you build the
+executable from the source, which takes a few minutes.
+
+1. Install the build tools (once). In PowerShell:
+
+   ```powershell
+   winget install Rustlang.Rustup
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--add Microsoft.VisualStudio.Workload.VCTools --includeRecommended --passive"
+   ```
+
+   Open a new terminal afterwards so that `cargo` is found.
+
+2. Build:
+
+   ```powershell
+   git clone https://github.com/botoscope/home-file-server.git
+   cd home-file-server
+   cargo build --release
+   ```
+
+   The result is `target\release\fserver.exe` (about 6 MB, nothing else is needed).
+
+3. Put the executable into the folder where it will live, and install the service:
+
+   ```powershell
+   mkdir C:\fserver
+   copy target\release\fserver.exe C:\fserver\
+   C:\fserver\fserver.exe install
+   ```
+
+   Windows asks for administrator rights (UAC): answer Yes. The service starts now and with every boot, before anybody
+   signs in to Windows. Two firewall rules are added for private networks only: TCP 80 and 7777 for the page, UDP 5353
+   for the name.
+
+4. Open `http://localhost` on that computer. The first-run page asks for the administrator's super-password and the
+   storage folder (for example `D:\home-files`). Then add people in Settings and tell each their PIN.
+
+5. From any other device on the same Wi-Fi open `http://f.local`. If it does not open, see
+   [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): the usual causes are a Windows network marked "Public", a phone
+   that is not really on the same network, and a browser that turns the address into a search or into `https://`.
+
+To update: build again, stop the service (`sc stop fserver` in an administrator terminal), replace `fserver.exe`, start
+it (`sc start fserver`). Settings, people and descriptions are kept in `fserver.db` next to the executable.
+
+To remove: `fserver.exe uninstall` removes the service and the firewall rules. Your files and the database stay.
+
+**Using an AI coding agent to install it?** Point it at [docs/INSTALL-WITH-AN-AI-AGENT.md](docs/INSTALL-WITH-AN-AI-AGENT.md):
+it has the steps, the checks after each step and the points where a human has to click.
 
 ## Commands
 
 ```
-fserver install     register the Windows service (autostart, restart on failure) and firewall rules
+fserver install     register the Windows service (autostart, restart on failure) and the firewall rules
 fserver uninstall   remove the service and the firewall rules
 fserver run         run in the console for debugging (Ctrl+C stops it)
 ```
 
-`install` and `uninstall` ask for administrator rights (UAC) by themselves.
-The service is registered for the executable where it lies, so put
-`fserver.exe` into its permanent folder first. To move it later: `uninstall`,
-move the folder, `install`.
+The service is registered for the executable where it lies. To move it later: `uninstall`, move the folder, `install`.
 
-The server listens on port 80. If the port is busy it takes 7777 and writes
-that to the log.
+The server listens on port 80. If something else already uses port 80, it takes 7777 and writes that to the log; the
+address is then `http://f.local:7777`.
+
+## Private folders and names on disk
+
+![Properties of a folder](docs/screenshots/private-props.png)
+
+- A person can make private a folder they created on the page; the administrator can make any folder private (and then
+  it is the administrator's). The owner or the administrator can open it again.
+- Everything inside a private folder is covered: listing, download, direct links, upload, new folders, rename, move,
+  delete, descriptions. Other people get "not found", also for `backups`, `BACKUPS` or the short alias `BACKUP~1`:
+  a path is brought to its true spelling on disk before it is checked.
+- A folder that holds somebody else's private folder cannot be deleted, moved or renamed by other people.
+- A program with a key works for the administrator, so it sees private folders too. That is what makes
+  `Backups` a good private folder for project backups.
+- Privacy lives in the server, not on the disk: anybody who can open the storage folder in Windows Explorer sees
+  everything.
+- Names: what goes through the page or a key is stored under a Latin name; the name people typed is kept in the
+  database and shown everywhere on the page (lists, breadcrumbs, the player, the name of a downloaded file). Addresses
+  and paths use the Latin names. A plain ASCII name is stored as it is. A folder keeps its name on disk for good;
+  a file is renamed on disk when people rename it, because its extension decides how it opens.
+- Files put into the storage folder with Explorer keep whatever names they have and are shown as they are.
+
+## Backups from Claude Code (or another agent)
+
+![Keys in the settings](docs/screenshots/keys.png)
+
+1. Sign in as the administrator, open Settings, section "Keys for Claude Code", press "Make a key". Choose "Read and
+   create" or "Read only".
+2. The key is shown once. Press "Download the key file": you get `home-server-key.txt`, one line that `curl` can use as
+   a header. Put it where your agent can read it, for example `~/.claude/home-server-key.txt`.
+3. Send a project:
+
+   ```
+   node tools/backup.mjs "C:\projects\my-site"
+   ```
+
+   The script zips the folder (leaving out `node_modules`, `target`, `.venv` and the like), stores it on the server in
+   `Backups/my-site/`, compares the SHA-256 of what arrived with the local file and prints where it is. It needs Node 18
+   or newer and 7-Zip, Windows `tar` or `zip`. Options are listed at the top of [`tools/backup.mjs`](tools/backup.mjs).
+
+To make "back this project up to the home server" a one-sentence request, give your agent the skill in
+[`docs/claude-code-skill/SKILL.md`](docs/claude-code-skill/SKILL.md) (for Claude Code: copy that file and
+`tools/backup.mjs` into `~/.claude/skills/home-server-backup/`).
+
+A program can also talk to the server directly. `GET http://f.local/api/agent/help` returns the instructions as plain
+text (no key needed). In short, with the header `Authorization: Bearer <key>`:
+
+| Request | What it does |
+|---|---|
+| `GET /api/agent/whoami` | what the key may do |
+| `GET /api/agent/list?path=<folder>` | files and folders of one folder |
+| `POST /api/agent/mkdir` `{"path":"A/B"}` | create a folder with missing parents |
+| `PUT /api/agent/upload?folder=..&name=..` | store a file (the body is the file, any size); answers with size and SHA-256 |
+| `GET /api/agent/download?path=<file>` | fetch a file (HTTP Range works) |
+| `POST /api/agent/describe` `{"path":..,"title":..,"description":..}` | set title and description |
+
+There is no request to delete, rename or move, and a key does not open the people, the settings or the journal.
+"Destroy" next to a key on the settings page cuts the program off at once.
+
+## Security, in plain words
+
+- The server is for a trusted home network. Traffic is plain HTTP: someone who can listen to your Wi-Fi can read it,
+  including PINs and keys. Do not forward its port on the router, do not put it on a public or shared network.
+- The firewall rules are made for networks Windows calls "Private" and only for this executable.
+- PINs and the super-password are stored as Argon2id hashes, session cookies and program keys as SHA-256. Five wrong
+  PINs from one device pause sign-in from that device for a minute.
+- The service runs as LocalSystem, which is why network drives do not work as a storage folder: use a local disk.
+- A path can never leave the storage folder; the checks are covered by tests.
+
+## What it deliberately does not do
+
+No HTTPS, no access from the internet, no folder sync, no client apps, no thumbnails, no sharing links for outsiders.
+Also not there (yet): a recycle bin (delete is final), download of a whole folder in one go, resuming an
+interrupted upload, changing the super-password on the page (deleting `fserver.db` returns the server to the first-run
+page; files stay, people, descriptions, folder names and private marks are lost).
 
 ## Files
 
@@ -52,27 +205,11 @@ Next to `fserver.exe`:
 
 | File | Purpose |
 |---|---|
-| `fserver.db` | SQLite database: settings, users, sessions, metadata, journal |
+| `fserver.db` | SQLite database: settings, people, sessions, titles and descriptions, names of folders, private marks, listening places, keys, journal |
 | `fserver.log` | Log (rotated to `fserver.log.old` at 5 MB) |
 
-The storage folder is chosen on the first-run page and can be changed in the
-settings. It holds only the user's files. Uploads in progress are written as
-`.~fsup-*.part` and renamed when complete.
-
-Metadata is keyed by the path relative to the storage folder. PINs and the
-super-password are stored as Argon2id hashes, session tokens as SHA-256.
-
-## Build
-
-Rust (stable, `x86_64-pc-windows-msvc`) and Visual Studio Build Tools with the
-C++ workload.
-
-```
-cargo build --release
-```
-
-The result is `target\release\fserver.exe`. The frontend (`web\`) is compiled
-into the executable.
+The storage folder holds only your files. Uploads in progress are written as `.~fsup-*.part` and renamed when complete.
+Back up the storage folder and `fserver.db` like any other important data: this server is not a backup of itself.
 
 ## Development
 
@@ -82,39 +219,47 @@ set FSERVER_MDNS=0
 fserver run
 ```
 
-`FSERVER_BIND` keeps the server on the loopback address (no firewall prompt),
-`FSERVER_MDNS=0` switches the mDNS announcement off. Both exist for
-development only.
+`FSERVER_BIND` keeps the server on the loopback address (no firewall prompt), `FSERVER_MDNS=0` switches the name
+announcement off. Both exist for development only. The page (`web\`) is compiled into the executable; there are no
+third-party CSS or JavaScript libraries.
+
+Every text of the page is in one file per language: [`web/strings.en.js`](web/strings.en.js) is the original, the
+other `web/strings.<code>.js` files are its translations. To add a language, translate that file, add it to the list
+in [`src/assets.rs`](src/assets.rs) and to `LANGS` in [`web/app.js`](web/app.js), and run
+`node tests/strings-check.mjs`. The chosen language is kept in a cookie of the browser, so two people at one server can
+each read it in their own. The console messages and the log are in English.
 
 Tests:
 
-- `cargo test`: unit tests (path checks, ranges).
-- `tests/e2e.sh <base-url> <storage-dir>`: API test against a freshly started,
-  not yet configured server (needs `bash`, `curl`, `node`).
-- `tests/browser-upload.mjs`: uploads real files of any size through the page
-  in headless Chrome and takes screenshots of the progress panel.
-- `tests/browser-player.mjs`: the audio player, the listening place per person
-  and the selection tools in headless Chrome (sound muted).
-- `tests/service-check.ps1`: service checks that need administrator rights
-  (configuration, restart, restart after a crash).
+- `cargo test`: unit tests (path checks, ranges, mDNS answers, private folders, Latin names, journal clean-up).
+- `tests/e2e.sh <base-url> <storage-dir>`: about 280 API checks against a freshly started, not yet configured server
+  (needs `bash`, `curl`, `node`).
+- `tests/browser-upload.mjs`, `tests/browser-drop.mjs`, `tests/browser-player.mjs`, `tests/browser-keys.mjs`,
+  `tests/browser-private.mjs`: the page in headless Chrome (uploads of any size, a dropped folder tree, the player and
+  selection, the keys for programs, names and private folders).
+- `tests/strings-check.mjs`: every language has the same texts as the English file.
+- `tests/mdns-query.mjs <name>`: asks for a `.local` name the way an Android phone does.
+- `tests/service-check.ps1`: checks of the installed service that need administrator rights.
 
-## Layout
+Tested on Windows 10 Home 22H2 as the server, with Chrome on Windows and on an Android 14 phone as clients. Not tested
+by the author: iPhone and iPad, Windows 11, Android older than 12.
 
 | Path | Contents |
 |---|---|
 | `src/main.rs` | Command line |
 | `src/server.rs` | Start-up, port selection, routes, shutdown |
 | `src/service.rs` | Windows service, install/uninstall, firewall rules |
-| `src/api.rs` | JSON API: sign-in, setup, file operations, admin pages |
+| `src/api.rs` | JSON API of the page: sign-in, setup, file operations, admin pages |
+| `src/access.rs` | Private folders, true spelling of paths, Latin names of folders and files |
+| `src/agent.rs` | Keys for programs and the requests under `/api/agent/` |
 | `src/files.rs` | Path checks, listing, streamed upload, download with ranges |
 | `src/auth.rs` | Hashing, sessions, permission flags, signed direct links |
 | `src/db.rs` | SQLite schema and queries |
+| `src/mdns.rs` | The `.local` name: announcement and direct answers for phones |
 | `src/types.rs` | File kinds, MIME types, content sniffing |
-| `src/mdns.rs` | mDNS announcement |
-| `web/strings.js` | Every text of the interface |
-| `web/icons.js` | Icon set (inline SVG) |
-| `web/app.js`, `web/app.css`, `web/index.html` | The interface |
+| `web/` | The page: `strings.<code>.js` (every text, one file per language), `icons.js`, `app.js`, `app.css`, `index.html` |
+| `tools/backup.mjs` | Backup of a folder to the server with a key |
 
 ## License
 
-MIT, Copyright (c) 2026 Rostislav Sofronov (realmag777).
+MIT, Copyright (c) 2026 Rostislav Sofronov (realmag777). Do what you like with it.

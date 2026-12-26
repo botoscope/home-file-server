@@ -251,6 +251,11 @@ HOW TO STORE A BACKUP OF A PROJECT
      archive if it was only made for the upload.
 
 RULES
+  - On disk everything is named in Latin letters. A file or folder you name
+    otherwise is stored under a Latin name, and people see your name on the
+    page. Answers give "name" or "path" (on disk: use these in later
+    requests) and "shown_as" (what people see). In "folder" of an upload
+    and in mkdir you may give a folder by either name.
   - A name that is taken gets a suffix like " (1)"; the answer has the final name.
   - Everything you store is recorded on the server as done by the
     administrator through this key's name.
@@ -322,7 +327,7 @@ pub async fn list(State(state): State<Shared>, headers: HeaderMap, Query(query):
             if !is_dir {
                 item["size"] = e["size"].clone();
             }
-            for (from, to) in [("title", "title"), ("desc", "description"), ("up_by", "uploaded_by"), ("via", "uploaded_through")] {
+            for (from, to) in [("title", "title"), ("desc", "description"), ("up_by", "uploaded_by"), ("via", "uploaded_through"), ("label", "shown_as")] {
                 if e[from].as_str().is_some_and(|s| !s.is_empty()) {
                     item[to] = if e[from] == ADMIN_ACTOR { json!("the administrator") } else { e[from].clone() };
                 }
@@ -338,25 +343,50 @@ pub async fn list(State(state): State<Shared>, headers: HeaderMap, Query(query):
 }
 
 /// Creates the folder and its missing parents; returns what was created.
-async fn ensure_dirs(state: &Shared, agent: &Agent, rel: &str) -> Result<Vec<String>, AgentError> {
+async fn ensure_dirs(state: &Shared, agent: &Agent, rel: &str) -> Result<(String, Vec<String>), AgentError> {
     let root = state.root()?;
     let mut created = Vec::new();
     let mut path = String::new();
     for part in rel.split('/').filter(|part| !part.is_empty()) {
-        path = join_rel(&path, part);
-        let target = abs(&root, &path);
-        match tokio::fs::metadata(&target).await {
-            Ok(md) if md.is_dir() => continue,
+        let parent = path.clone();
+        let direct = join_rel(&parent, part);
+        match tokio::fs::metadata(abs(&root, &direct)).await {
+            Ok(md) if md.is_dir() => {
+                path = crate::access::real_rel(&root, &direct)?;
+                continue;
+            }
             Ok(_) => return Err(ApiError::new(StatusCode::CONFLICT, "is_file").into()),
             Err(_) => {}
         }
-        tokio::fs::create_dir(&target).await?;
+        // The program may name a folder the way people see it on the page.
+        let by_label = db::children_meta(&state.db(), &parent)?
+            .into_iter()
+            .find(|(child, meta)| {
+                meta.label.as_deref().is_some_and(|label| label.to_lowercase() == part.to_lowercase())
+                    && abs(&root, child).is_dir()
+            })
+            .map(|(child, _)| child);
+        if let Some(found) = by_label {
+            path = found;
+            continue;
+        }
+        // A new folder: a Latin name on disk, the given name on the page.
+        let base = crate::access::latin_name(part);
+        let mut name = base.clone();
+        let mut number = 2;
+        while abs(&root, &join_rel(&parent, &name)).exists() {
+            name = format!("{base}-{number}");
+            number += 1;
+        }
+        path = join_rel(&parent, &name);
+        tokio::fs::create_dir(abs(&root, &path)).await?;
         let conn = state.db();
         db::delete_meta(&conn, &path)?;
+        db::init_folder(&conn, &path, "admin", (name != part).then_some(part))?;
         db::add_log_via(&conn, ADMIN_ACTOR, &agent.name, "mkdir", &path, "");
         created.push(path.clone());
     }
-    Ok(created)
+    Ok((path, created))
 }
 
 #[derive(Deserialize)]
@@ -373,8 +403,8 @@ pub async fn mkdir(State(state): State<Shared>, headers: HeaderMap, Json(body): 
     if rel.is_empty() {
         return Err(ApiError::bad("bad_path").into());
     }
-    let created = ensure_dirs(&state, &agent, &rel).await?;
-    Ok(Json(json!({ "path": rel, "created": !created.is_empty(), "new_folders": created })))
+    let (path, created) = ensure_dirs(&state, &agent, &rel).await?;
+    Ok(Json(json!({ "path": path, "created": !created.is_empty(), "new_folders": created })))
 }
 
 #[derive(Deserialize)]
@@ -406,7 +436,8 @@ pub async fn upload(
     }
     let title = tidy(&query.title, TITLE_MAX);
     let description: String = query.description.trim().chars().take(DESCRIPTION_MAX).collect();
-    ensure_dirs(&state, &agent, &dir).await?;
+    // The folder as it is on disk (it may be named differently there).
+    let (dir, _) = ensure_dirs(&state, &agent, &dir).await?;
     let target = UploadTarget {
         dir,
         name,
@@ -425,6 +456,7 @@ pub async fn upload(
         "stored": true,
         "path": stored.rel,
         "name": stored.name,
+        "shown_as": stored.label,
         "size": stored.size,
         "sha256": stored.sha256.unwrap_or_default(),
     })))

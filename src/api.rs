@@ -14,6 +14,7 @@ use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::access::{self, Privacy};
 use crate::auth::{
     self, Principal, Who, MIN_PASSWORD_LEN, MIN_PIN_LEN, P_ALL, P_DELETE, P_META, P_MKDIR, P_MOVE,
     P_RENAME,
@@ -28,6 +29,8 @@ use crate::types;
 const MAX_TITLE: usize = 200;
 const MAX_DESCRIPTION: usize = 5000;
 const MAX_USER_NAME: usize = 50;
+/// Longest name of a folder as people see it (the name on disk is shorter).
+const MAX_FOLDER_LABEL: usize = 200;
 const MAX_SECRET: usize = 128;
 
 /// Characters left as they are in a path segment of a direct link.
@@ -173,14 +176,91 @@ pub struct PathQuery {
 
 pub async fn list(
     State(state): State<Shared>,
-    _user: Principal,
+    user: Principal,
     Query(query): Query<PathQuery>,
 ) -> ApiResult<Json<Value>> {
-    let rel = clean_rel(&query.path)?;
+    let rel = access::resolve(&state, &user, &clean_rel(&query.path)?)?;
     let root = state.root()?;
     let task_state = state.clone();
-    let listing = tokio::task::spawn_blocking(move || files::list_dir(&task_state, &root, &rel)).await??;
+    let task_rel = rel.clone();
+    let mut listing = tokio::task::spawn_blocking(move || files::list_dir(&task_state, &root, &task_rel)).await??;
+
+    let privacy = Privacy::load(&state)?;
+    let conn = state.db();
+    if let Some(entries) = listing["entries"].as_array_mut() {
+        // Private folders of other people are not there for this person.
+        entries.retain(|e| {
+            let path = join_rel(&rel, e["name"].as_str().unwrap_or(""));
+            !(e["dir"].as_bool().unwrap_or(false) && privacy.hides(&path, &user))
+        });
+        for entry in entries.iter_mut() {
+            let Some(fields) = entry.as_object_mut() else { continue };
+            let creator = fields.remove("creator").and_then(|v| v.as_str().map(String::from));
+            let owner = fields.remove("private_of").and_then(|v| v.as_str().map(String::from));
+            if !fields["dir"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let path = join_rel(&rel, fields["name"].as_str().unwrap_or(""));
+            let (private, by, may_mark) = folder_flags(&conn, &user, &path, creator.as_deref(), owner.as_deref());
+            fields.insert("private".into(), json!(private));
+            fields.insert("private_by".into(), json!(by));
+            fields.insert("can_private".into(), json!(may_mark));
+        }
+    }
+    // The same about the open folder itself, for its properties.
+    if !rel.is_empty() {
+        let meta = db::get_meta(&conn, &rel)?.unwrap_or_default();
+        let (private, by, may_mark) = folder_flags(&conn, &user, &rel, meta.creator.as_deref(), meta.private_of.as_deref());
+        listing["own"] = json!({ "private": private, "private_by": by, "can_private": may_mark });
+    }
+    // Names of the folders on the way, as people see them.
+    let mut crumbs = Vec::new();
+    let mut path = String::new();
+    for part in rel.split('/').filter(|p| !p.is_empty()) {
+        path = join_rel(&path, part);
+        crumbs.push(db::get_meta(&conn, &path)?.and_then(|m| m.label));
+    }
+    listing["crumbs"] = json!(crumbs);
+    listing["private"] = json!(privacy.covers(&rel));
     Ok(Json(listing))
+}
+
+/// What the page needs to know about a folder: is it marked private, whose
+/// it is when not the viewer's own (the administrator sees all), and may
+/// the viewer change the mark.
+fn folder_flags(
+    conn: &rusqlite::Connection,
+    user: &Principal,
+    path: &str,
+    creator: Option<&str>,
+    owner: Option<&str>,
+) -> (bool, Option<String>, bool) {
+    let who = user.who();
+    let by = match owner {
+        Some(owner) if owner != who => Some(owner_name(conn, owner)),
+        _ => None,
+    };
+    let may_mark = !is_protected(path)
+        && (user.is_admin || (creator == Some(who.as_str()) && owner.map_or(true, |o| o == who)));
+    (owner.is_some(), by, may_mark)
+}
+
+/// Display name of the owner of a private folder (`admin` or `u<id>`).
+fn owner_name(conn: &rusqlite::Connection, owner: &str) -> String {
+    match owner.strip_prefix('u').and_then(|id| id.parse::<i64>().ok()) {
+        Some(id) => db::user_name(conn, id).ok().flatten().unwrap_or_default(),
+        None => auth::ADMIN_ACTOR.to_string(),
+    }
+}
+
+/// The name of a folder as a person typed it: any language, no control
+/// characters. It is kept in the database; the disk gets `access::latin_name`.
+fn clean_label(raw: &str) -> ApiResult<String> {
+    let label = raw.trim();
+    if label.is_empty() || label.chars().count() > MAX_FOLDER_LABEL || label.chars().any(char::is_control) {
+        return Err(ApiError::bad("bad_name"));
+    }
+    Ok(label.to_string())
 }
 
 #[derive(Deserialize)]
@@ -196,23 +276,34 @@ pub async fn mkdir(
     Json(body): Json<MkdirBody>,
 ) -> ApiResult<Json<Value>> {
     user.require(P_MKDIR)?;
-    let dir = clean_rel(&body.dir)?;
-    let name = body.name.trim();
-    if !valid_name(name) {
-        return Err(ApiError::bad("bad_name"));
-    }
+    let dir = access::resolve(&state, &user, &clean_rel(&body.dir)?)?;
+    let label = clean_label(&body.name)?;
     let root = state.root()?;
-    let rel = join_rel(&dir, name);
-    let target = abs(&root, &rel);
-    if target.exists() {
-        return Err(ApiError::exists());
+    if !abs(&root, &dir).is_dir() {
+        return Err(ApiError::not_found());
     }
-    tokio::fs::create_dir(&target).await?;
+    // The disk gets a short Latin name. A name that is taken gets a number,
+    // silently: people tell folders apart by the name they typed.
+    let base = access::latin_name(&label);
+    let mut name = base.clone();
+    let mut number = 2;
+    while abs(&root, &join_rel(&dir, &name)).exists() {
+        if number > 9999 {
+            return Err(ApiError::exists());
+        }
+        let stem: String = base.chars().take(access::LATIN_NAME_MAX - 5).collect();
+        name = format!("{}-{number}", stem.trim_end_matches(['.', ' ']));
+        number += 1;
+    }
+    let rel = join_rel(&dir, &name);
+    tokio::fs::create_dir(abs(&root, &rel)).await?;
+    let shown = (label != name).then_some(label.as_str());
     let conn = state.db();
     // A row left by an older item with the same path must not leak in.
     db::delete_meta(&conn, &rel)?;
-    db::add_log(&conn, user.actor(), "mkdir", &rel, "");
-    Ok(Json(json!({ "name": name })))
+    db::init_folder(&conn, &rel, &user.who(), shown)?;
+    db::add_log(&conn, user.actor(), "mkdir", &rel, shown.unwrap_or(""));
+    Ok(Json(json!({ "name": name, "label": shown })))
 }
 
 #[derive(Deserialize)]
@@ -227,32 +318,65 @@ pub async fn rename(
     Json(body): Json<RenameBody>,
 ) -> ApiResult<Json<Value>> {
     user.require(P_RENAME)?;
-    let old = clean_rel(&body.path)?;
+    let old = access::resolve_for_change(&state, &user, &clean_rel(&body.path)?)?;
     let new_name = body.name.trim();
-    if old.is_empty() || !valid_name(new_name) {
+    if old.is_empty() {
         return Err(ApiError::bad("bad_name"));
     }
     if is_protected(&old) {
         return Err(ApiError::protected());
     }
-    let new = join_rel(db::parent_of(&old), new_name);
-    if new == old {
+    // A folder keeps its name on disk for good: renaming changes only the
+    // name people see.
+    if abs(&state.root()?, &old).is_dir() {
+        let label = clean_label(new_name)?;
+        let shown = (label != name_of(&old)).then_some(label.as_str());
+        let conn = state.db();
+        db::set_label(&conn, &old, shown)?;
+        db::add_log(&conn, user.actor(), "rename", &old, &label);
         return Ok(ok());
     }
+    if !valid_name(new_name) {
+        return Err(ApiError::bad("bad_name"));
+    }
+    // A file is renamed on disk too (the extension decides how it opens),
+    // under the Latin form of the new name.
+    let mut disk_name = access::latin_file_name(new_name);
+    let parent = db::parent_of(&old).to_string();
     let root = state.root()?;
     let source = abs(&root, &old);
-    let target = abs(&root, &new);
     if !source.exists() {
         return Err(ApiError::not_found());
     }
     // A change of letter case only points at the same item on Windows.
-    let same_item = name_of(&old).to_lowercase() == new_name.to_lowercase();
-    if !same_item && target.exists() {
-        return Err(ApiError::exists());
+    let same_item = |name: &str| name_of(&old).to_lowercase() == name.to_lowercase();
+    if !same_item(&disk_name) && abs(&root, &join_rel(&parent, &disk_name)).exists() {
+        // The name people would see is taken: refuse. Taken only in its
+        // Latin form (another file shows a different name): add a number
+        // on disk and say nothing.
+        let shown_taken = db::children_meta(&state.db(), &parent)?.into_iter().any(|(path, meta)| {
+            path != old && meta.label.as_deref().unwrap_or(name_of(&path)).to_lowercase() == new_name.to_lowercase()
+        });
+        if new_name == disk_name || shown_taken {
+            return Err(ApiError::exists());
+        }
+        let (stem, ext) = match disk_name.rfind('.') {
+            Some(at) if at > 0 => (disk_name[..at].to_string(), disk_name[at..].to_string()),
+            _ => (disk_name.clone(), String::new()),
+        };
+        let mut number = 1;
+        while !same_item(&disk_name) && abs(&root, &join_rel(&parent, &disk_name)).exists() {
+            disk_name = format!("{stem} ({number}){ext}");
+            number += 1;
+        }
     }
-    tokio::fs::rename(&source, &target).await?;
+    let new = join_rel(&parent, &disk_name);
+    if new != old {
+        tokio::fs::rename(&source, abs(&root, &new)).await?;
+    }
     let conn = state.db();
     db::rename_meta(&conn, &old, &new)?;
+    db::set_label(&conn, &new, (new_name != disk_name).then_some(new_name))?;
     db::add_log(&conn, user.actor(), "rename", &old, new_name);
     Ok(ok())
 }
@@ -274,7 +398,7 @@ pub async fn move_items(
     Json(body): Json<MoveBody>,
 ) -> ApiResult<Json<Value>> {
     user.require(P_MOVE)?;
-    let dest = clean_rel(&body.dest)?;
+    let dest = access::resolve(&state, &user, &clean_rel(&body.dest)?)?;
     let root = state.root()?;
     if !abs(&root, &dest).is_dir() {
         return Err(ApiError::not_found());
@@ -291,7 +415,7 @@ pub async fn move_items(
 }
 
 async fn move_one(state: &Shared, user: &Principal, root: &Path, raw: &str, dest: &str) -> ApiResult<()> {
-    let old = clean_rel(raw)?;
+    let old = access::resolve_for_change(state, user, &clean_rel(raw)?)?;
     if old.is_empty() {
         return Err(ApiError::bad("bad_path"));
     }
@@ -347,7 +471,7 @@ pub async fn delete_items(
 }
 
 async fn delete_one(state: &Shared, user: &Principal, root: &Path, raw: &str) -> ApiResult<()> {
-    let rel = clean_rel(raw)?;
+    let rel = access::resolve_for_change(state, user, &clean_rel(raw)?)?;
     if rel.is_empty() {
         return Err(ApiError::bad("bad_path"));
     }
@@ -388,7 +512,7 @@ pub async fn set_meta(
     Json(body): Json<MetaBody>,
 ) -> ApiResult<Json<Value>> {
     user.require(P_META)?;
-    let rel = clean_rel(&body.path)?;
+    let rel = access::resolve(&state, &user, &clean_rel(&body.path)?)?;
     if rel.is_empty() {
         return Err(ApiError::bad("bad_path"));
     }
@@ -406,6 +530,41 @@ pub async fn set_meta(
 }
 
 #[derive(Deserialize)]
+pub struct PrivateBody {
+    path: String,
+    private: bool,
+}
+
+/// `POST /api/private`: makes a folder private or open again. A person can
+/// do it with a folder they created, the administrator with any folder.
+/// The one who marks it becomes its owner.
+pub async fn set_private(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<PrivateBody>,
+) -> ApiResult<Json<Value>> {
+    let rel = access::resolve(&state, &user, &clean_rel(&body.path)?)?;
+    if rel.is_empty() || is_protected(&rel) {
+        return Err(ApiError::protected());
+    }
+    if !abs(&state.root()?, &rel).is_dir() {
+        return Err(ApiError::not_found());
+    }
+    let who = user.who();
+    let conn = state.db();
+    let meta = db::get_meta(&conn, &rel)?.unwrap_or_default();
+    let own = meta.creator.as_deref() == Some(&who) && meta.private_of.as_deref().map_or(true, |o| o == who);
+    if !user.is_admin && !own {
+        return Err(ApiError::forbidden());
+    }
+    if meta.private_of.is_some() != body.private || (body.private && meta.private_of.as_deref() != Some(&who)) {
+        db::set_private(&conn, &rel, body.private.then_some(who.as_str()))?;
+        db::add_log(&conn, user.actor(), if body.private { "private_on" } else { "private_off" }, &rel, "");
+    }
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
 pub struct ListenQuery {
     #[serde(default)]
     dir: String,
@@ -418,7 +577,7 @@ pub async fn listen_get(
     user: Principal,
     Query(query): Query<ListenQuery>,
 ) -> ApiResult<Json<Value>> {
-    let dir = clean_rel(&query.dir)?;
+    let dir = access::resolve(&state, &user, &clean_rel(&query.dir)?)?;
     let found = db::get_listen(&state.db(), &user.who(), &dir)?;
     Ok(Json(match found {
         Some((file, position)) => json!({ "file": file, "position": position }),
@@ -443,7 +602,7 @@ pub async fn listen_set(
     user: Principal,
     Json(body): Json<ListenBody>,
 ) -> ApiResult<Json<Value>> {
-    let dir = clean_rel(&body.dir)?;
+    let dir = access::resolve(&state, &user, &clean_rel(&body.dir)?)?;
     if !valid_name(&body.file) {
         return Err(ApiError::bad("bad_name"));
     }
@@ -462,10 +621,10 @@ pub async fn listen_set(
 /// Used by the "i" button of files with an unknown type.
 pub async fn probe(
     State(state): State<Shared>,
-    _user: Principal,
+    user: Principal,
     Query(query): Query<PathQuery>,
 ) -> ApiResult<Json<Value>> {
-    let rel = clean_rel(&query.path)?;
+    let rel = access::resolve(&state, &user, &clean_rel(&query.path)?)?;
     if rel.is_empty() {
         return Err(ApiError::not_found());
     }
@@ -493,7 +652,7 @@ pub async fn link(
     user: Principal,
     Query(query): Query<PathQuery>,
 ) -> ApiResult<Json<Value>> {
-    let rel = clean_rel(&query.path)?;
+    let rel = access::resolve(&state, &user, &clean_rel(&query.path)?)?;
     let root = state.root()?;
     if rel.is_empty() || !abs(&root, &rel).is_file() {
         return Err(ApiError::not_found());

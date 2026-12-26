@@ -3,7 +3,7 @@
 # not been configured yet (no fserver.db next to the executable).
 #
 #   tests/e2e.sh <base-url> <storage-dir>
-#   tests/e2e.sh http://127.0.0.1 D:/projects/home-server/_test/root
+#   tests/e2e.sh http://127.0.0.1:7777 C:/fserver-test/root
 #
 # The last block locks the client address out for a minute (wrong PINs).
 set -u
@@ -74,13 +74,13 @@ echo "== folders and uploads"
 printf 'hello world\n' > "$TMP/a.txt"
 printf 'second\n' > "$TMP/b.txt"
 check "mkdir" '"name":"Docs"' "$(req rw POST /api/mkdir '{"dir":"","name":"Docs"}')"
-check "mkdir duplicate refused" exists "$(req rw POST /api/mkdir '{"dir":"","name":"docs"}')"
-check "mkdir bad name refused" bad_name "$(req rw POST /api/mkdir '{"dir":"","name":"a:b"}')"
+check "mkdir empty name refused" bad_name "$(req rw POST /api/mkdir '{"dir":"","name":"   "}')"
+check "mkdir in a missing folder refused" not_found "$(req rw POST /api/mkdir '{"dir":"Nowhere","name":"x"}')"
 check "nested mkdir" '"name":"2026"' "$(req rw POST /api/mkdir '{"dir":"Docs","name":"2026"}')"
 check "upload" '"name":"note.txt"' "$(put rw Docs note.txt "$TMP/a.txt")"
 check "same name gets (1)" '"name":"note (1).txt"' "$(put rw Docs note.txt "$TMP/b.txt")"
 check "same name gets (2)" '"name":"note (2).txt"' "$(put rw Docs note.txt "$TMP/b.txt")"
-check "cyrillic name" 'Отчёт май.txt' "$(put rw Docs 'Отчёт май.txt' "$TMP/a.txt")"
+check "cyrillic name" '"label":"Отчёт май.txt"' "$(put rw Docs 'Отчёт май.txt' "$TMP/a.txt")"
 [ "$(cat "$ROOT/Docs/note.txt")" = "hello world" ] && ok "uploaded file is a plain file on disk" || bad "uploaded file on disk"
 [ -z "$(ls -A "$ROOT/Docs" | grep '^\.~fsup-')" ] && ok "no temporary files left" || bad "temporary files left"
 LIST=$(req rw GET '/api/list?path=Docs')
@@ -109,57 +109,68 @@ MOVED=$(req rw GET '/api/list?path=Docs/2026')
 check "title kept after move" '"title":"My note"' "$MOVED"
 check "uploader kept after move" '"up_by":"Anna"' "$MOVED"
 check "rename folder" '"ok":true' "$(req rw POST /api/rename '{"path":"Docs","name":"Papers"}')"
-check "folder title kept" '"title":"Documents"' "$(req rw GET '/api/list?path=Papers')"
-check "child metadata kept after folder rename" '"title":"My note"' "$(req rw GET '/api/list?path=Papers/2026')"
-check "move into itself refused" into_itself "$(req rw POST /api/move '{"paths":["Papers"],"dest":"Papers/2026"}')"
-check "move to the same place refused" same_place "$(req rw POST /api/move '{"paths":["Papers/2026"],"dest":"Papers"}')"
+ROOTLIST=$(req rw GET '/api/list?path=')
+check "a renamed folder shows the new name" '"label":"Papers"' "$ROOTLIST"
+check "a renamed folder keeps its name on disk" '"name":"Docs"' "$ROOTLIST"
+[ -d "$ROOT/Docs" ] && [ ! -e "$ROOT/Papers" ] && ok "nothing was renamed on disk" || bad "nothing was renamed on disk"
+check "folder title kept" '"title":"Documents"' "$(req rw GET '/api/list?path=Docs')"
+check "the open folder knows its shown name" '"crumbs":["Papers"]' "$(req rw GET '/api/list?path=Docs')"
+check "renaming back to the disk name clears the shown name" '"ok":true' "$(req rw POST /api/rename '{"path":"Docs","name":"Docs"}')"
+check "shown name cleared" '"label":null' "$(req rw GET '/api/list?path=' | tr '{' '\n' | grep '"name":"Docs"')"
+check "mkdir for the move" '"name":"Shelf"' "$(req rw POST /api/mkdir '{"dir":"","name":"Shelf"}')"
+check "move a folder" '"done":1' "$(req rw POST /api/move '{"paths":["Docs/2026"],"dest":"Shelf"}')"
+check "child metadata kept after a folder move" '"title":"My note"' "$(req rw GET '/api/list?path=Shelf/2026')"
+check "move the folder back" '"done":1' "$(req rw POST /api/move '{"paths":["Shelf/2026"],"dest":"Docs"}')"
+check "remove the helper folder" '"done":1' "$(req rw POST /api/delete '{"paths":["Shelf"]}')"
+check "move into itself refused" into_itself "$(req rw POST /api/move '{"paths":["Docs"],"dest":"Docs/2026"}')"
+check "move to the same place refused" same_place "$(req rw POST /api/move '{"paths":["Docs/2026"],"dest":"Docs"}')"
 
 echo "== Default folder is protected"
 check "rename Default refused" protected "$(req admin POST /api/rename '{"path":"Default","name":"Other"}')"
 check "delete Default refused" protected "$(req admin POST /api/delete '{"paths":["Default"]}')"
-check "move Default refused" protected "$(req admin POST /api/move '{"paths":["default"],"dest":"Papers"}')"
+check "move Default refused" protected "$(req admin POST /api/move '{"paths":["default"],"dest":"Docs"}')"
 rmdir "$ROOT/Default" 2>/dev/null
 req ro GET '/api/list?path=' > /dev/null
 [ -d "$ROOT/Default" ] && ok "Default comes back if removed by hand" || bad "Default comes back"
 
 echo "== read-only user"
-check "ro can list" '"entries"' "$(req ro GET '/api/list?path=Papers')"
-check "ro can download" 'second' "$(req ro GET "/f/Papers/$(enc 'note (1).txt')")"
-check "ro cannot upload" 403 "$(put ro Papers x.txt "$TMP/a.txt")"
+check "ro can list" '"entries"' "$(req ro GET '/api/list?path=Docs')"
+check "ro can download" 'second' "$(req ro GET "/f/Docs/$(enc 'note (1).txt')")"
+check "ro cannot upload" 403 "$(put ro Docs x.txt "$TMP/a.txt")"
 check "ro cannot mkdir" 403 "$(req ro POST /api/mkdir '{"dir":"","name":"X"}')"
-check "ro cannot rename" 403 "$(req ro POST /api/rename '{"path":"Papers","name":"X"}')"
-check "ro cannot move" 403 "$(req ro POST /api/move '{"paths":["Papers/2026"],"dest":""}')"
-check "ro cannot delete" 403 "$(req ro POST /api/delete '{"paths":["Papers"]}')"
-check "ro cannot edit metadata" 403 "$(req ro POST /api/meta '{"path":"Papers","title":"x"}')"
-[ ! -e "$ROOT/Papers/x.txt" ] && ok "refused upload left nothing on disk" || bad "refused upload left a file"
+check "ro cannot rename" 403 "$(req ro POST /api/rename '{"path":"Docs","name":"X"}')"
+check "ro cannot move" 403 "$(req ro POST /api/move '{"paths":["Docs/2026"],"dest":""}')"
+check "ro cannot delete" 403 "$(req ro POST /api/delete '{"paths":["Docs"]}')"
+check "ro cannot edit metadata" 403 "$(req ro POST /api/meta '{"path":"Docs","title":"x"}')"
+[ ! -e "$ROOT/Docs/x.txt" ] && ok "refused upload left nothing on disk" || bad "refused upload left a file"
 
 echo "== paths stay inside the storage folder"
 check "dot-dot in list" bad_path "$(req rw GET '/api/list?path=../')"
-check "dot-dot in download" bad_path "$(curl -s -b "$TMP/rw" --path-as-is "$BASE/f/Papers/../../fserver.db")"
-check "encoded dot-dot in download" bad_path "$(curl -s -b "$TMP/rw" --path-as-is "$BASE/f/Papers/%2e%2e/%2e%2e/fserver.db")"
+check "dot-dot in download" bad_path "$(curl -s -b "$TMP/rw" --path-as-is "$BASE/f/Docs/../../fserver.db")"
+check "encoded dot-dot in download" bad_path "$(curl -s -b "$TMP/rw" --path-as-is "$BASE/f/Docs/%2e%2e/%2e%2e/fserver.db")"
 check "backslash path" bad_path "$(req rw GET "/api/list?path=$(enc '..\..')")"
 check "drive letter" bad_path "$(req rw GET "/api/list?path=$(enc 'C:')")"
-check "upload with a path in the name" bad_name "$(put rw Papers '../evil.txt' "$TMP/a.txt")"
-check "download without sign-in" 401 "$(req anon GET "/f/Papers/$(enc 'note (1).txt')")"
+check "upload with a path in the name" bad_name "$(put rw Docs '../evil.txt' "$TMP/a.txt")"
+check "download without sign-in" 401 "$(req anon GET "/f/Docs/$(enc 'note (1).txt')")"
 
 echo "== download, ranges, direct link"
 head -c 3000000 /dev/urandom > "$TMP/blob.mp4"
-check "upload binary" '"name":"clip.mp4"' "$(put rw Papers clip.mp4 "$TMP/blob.mp4")"
-curl -s -b "$TMP/rw" -o "$TMP/full.bin" "$BASE/f/Papers/clip.mp4"
+check "upload binary" '"name":"clip.mp4"' "$(put rw Docs clip.mp4 "$TMP/blob.mp4")"
+curl -s -b "$TMP/rw" -o "$TMP/full.bin" "$BASE/f/Docs/clip.mp4"
 cmp -s "$TMP/blob.mp4" "$TMP/full.bin" && ok "download equals upload" || bad "download equals upload"
-HEAD=$(curl -s -I -b "$TMP/rw" "$BASE/f/Papers/clip.mp4")
+HEAD=$(curl -s -I -b "$TMP/rw" "$BASE/f/Docs/clip.mp4")
 check "video content type" 'video/mp4' "$HEAD"
 check "accept-ranges" 'accept-ranges: bytes' "$HEAD"
-PART=$(curl -s -b "$TMP/rw" -H 'Range: bytes=1000000-1000099' -o "$TMP/part.bin" -D - "$BASE/f/Papers/clip.mp4")
+PART=$(curl -s -b "$TMP/rw" -H 'Range: bytes=1000000-1000099' -o "$TMP/part.bin" -D - "$BASE/f/Docs/clip.mp4")
 check "range gives 206" '206' "$PART"
 check "content-range" 'content-range: bytes 1000000-1000099/3000000' "$PART"
 cmp -s <(dd if="$TMP/blob.mp4" bs=1 skip=1000000 count=100 2>/dev/null) "$TMP/part.bin" && ok "range bytes are right" || bad "range bytes are right"
-TAIL=$(curl -s -b "$TMP/rw" -H 'Range: bytes=-16' -D - -o "$TMP/tail.bin" "$BASE/f/Papers/clip.mp4")
+TAIL=$(curl -s -b "$TMP/rw" -H 'Range: bytes=-16' -D - -o "$TMP/tail.bin" "$BASE/f/Docs/clip.mp4")
 check "suffix range" 'content-range: bytes 2999984-2999999/3000000' "$TAIL"
-check "range past the end gives 416" '416' "$(curl -s -o /dev/null -w '%{http_code}' -b "$TMP/rw" -H 'Range: bytes=3000000-' "$BASE/f/Papers/clip.mp4")"
-check "attachment on ?dl=1" 'attachment' "$(curl -s -I -b "$TMP/rw" "$BASE/f/Papers/clip.mp4?dl=1")"
-check "text is served as plain text" 'text/plain; charset=utf-8' "$(curl -s -I -b "$TMP/rw" "$BASE/f/Papers/$(enc 'note (1).txt')")"
-LINK=$(req ro GET '/api/link?path=Papers/clip.mp4' | head -1 | sed 's/.*"url":"\([^"]*\)".*/\1/')
+check "range past the end gives 416" '416' "$(curl -s -o /dev/null -w '%{http_code}' -b "$TMP/rw" -H 'Range: bytes=3000000-' "$BASE/f/Docs/clip.mp4")"
+check "attachment on ?dl=1" 'attachment' "$(curl -s -I -b "$TMP/rw" "$BASE/f/Docs/clip.mp4?dl=1")"
+check "text is served as plain text" 'text/plain; charset=utf-8' "$(curl -s -I -b "$TMP/rw" "$BASE/f/Docs/$(enc 'note (1).txt')")"
+LINK=$(req ro GET '/api/link?path=Docs/clip.mp4' | head -1 | sed 's/.*"url":"\([^"]*\)".*/\1/')
 check "direct link works without a cookie" '206' "$(curl -s -o /dev/null -w '%{http_code}' -H 'Range: bytes=0-9' "$BASE$LINK")"
 check "direct link is bound to its file" '401' "$(curl -s -o /dev/null -w '%{http_code}' "$BASE$(echo "$LINK" | sed 's/clip\.mp4/note%20%281%29.txt/')")"
 check "tampered signature refused" '401' "$(curl -s -o /dev/null -w '%{http_code}' "$BASE${LINK%?}0")"
@@ -168,22 +179,167 @@ check "direct link dies with the session" '401' "$(curl -s -o /dev/null -w '%{ht
 check "signed-out cookie is useless" 401 "$(req ro GET '/api/list?path=')"
 
 echo "== listening place, one per person"
-check "no place yet" '"file":null' "$(req rw GET '/api/listen?dir=Papers')"
-check "place saved" '"ok":true' "$(req rw POST /api/listen '{"dir":"Papers","file":"clip.mp4","position":42}')"
-check "place read back" '"file":"clip.mp4","position":42' "$(req rw GET '/api/listen?dir=Papers')"
-check "the admin has an own place" '"file":null' "$(req admin GET '/api/listen?dir=Papers')"
-check "place for a missing file refused" not_found "$(req rw POST /api/listen '{"dir":"Papers","file":"nothing.mp3","position":1}')"
+check "no place yet" '"file":null' "$(req rw GET '/api/listen?dir=Docs')"
+check "place saved" '"ok":true' "$(req rw POST /api/listen '{"dir":"Docs","file":"clip.mp4","position":42}')"
+check "place read back" '"file":"clip.mp4","position":42' "$(req rw GET '/api/listen?dir=Docs')"
+check "the admin has an own place" '"file":null' "$(req admin GET '/api/listen?dir=Docs')"
+check "place for a missing file refused" not_found "$(req rw POST /api/listen '{"dir":"Docs","file":"nothing.mp3","position":1}')"
 check "place outside the storage refused" bad_path "$(req rw POST /api/listen '{"dir":"../x","file":"clip.mp4","position":1}')"
-check "place needs a session" 401 "$(req anon GET '/api/listen?dir=Papers')"
-check "rename the folder" '"ok":true' "$(req rw POST /api/rename '{"path":"Papers","name":"Papers2"}')"
-check "place follows the renamed folder" '"file":"clip.mp4","position":42' "$(req rw GET '/api/listen?dir=Papers2')"
-check "rename the folder back" '"ok":true' "$(req rw POST /api/rename '{"path":"Papers2","name":"Papers"}')"
+check "place needs a session" 401 "$(req anon GET '/api/listen?dir=Docs')"
+check "mkdir for the move" '"name":"Box"' "$(req rw POST /api/mkdir '{"dir":"","name":"Box"}')"
+check "move the folder" '"done":1' "$(req rw POST /api/move '{"paths":["Docs"],"dest":"Box"}')"
+check "place follows the moved folder" '"file":"clip.mp4","position":42' "$(req rw GET '/api/listen?dir=Box/Docs')"
+check "move the folder back" '"done":1' "$(req rw POST /api/move '{"paths":["Box/Docs"],"dest":""}')"
+check "remove the helper folder" '"done":1' "$(req rw POST /api/delete '{"paths":["Box"]}')"
 
 echo "== refused upload leaves a reason for the page"
 check "upload into a missing folder" not_found "$(curl -s -m 60 -b "$TMP/rw" -T "$TMP/blob.mp4" "$BASE/api/upload?dir=Nowhere&name=x.bin&id=e2e-refused-1")"
 check "the page learns the reason" '"error":"not_found"' "$(req rw POST /api/upload-failed '{"id":"e2e-refused-1","name":"x.bin","size":3000000,"sent":0,"readable":true}')"
 check "unknown upload id" '"known":false' "$(req rw POST /api/upload-failed '{"id":"e2e-nothing","name":"x.bin"}')"
-check "odd file time does not break an upload" '"name":"odd-time.bin"' "$(curl -s -m 60 -b "$TMP/rw" -T "$TMP/blob.mp4" "$BASE/api/upload?dir=Papers&name=odd-time.bin&mtime=-11644473600000")"
+check "odd file time does not break an upload" '"name":"odd-time.bin"' "$(curl -s -m 60 -b "$TMP/rw" -T "$TMP/blob.mp4" "$BASE/api/upload?dir=Docs&name=odd-time.bin&mtime=-11644473600000")"
+
+echo "== language of the page"
+check "English by default" 'strings.en.js' "$(curl -s "$BASE/")"
+check "the language of the browser" 'strings.uk.js' "$(curl -s -H 'Accept-Language: uk-UA,uk;q=0.9,ru;q=0.8,en;q=0.7' "$BASE/")"
+check "the first language the page has" 'strings.de.js' "$(curl -s -H 'Accept-Language: pl,de;q=0.8,en;q=0.5' "$BASE/")"
+check "the choice from the settings wins" 'strings.es.js' "$(curl -s -H 'Accept-Language: ru' -H 'Cookie: fs_lang=es' "$BASE/")"
+check "an unknown choice is ignored" 'strings.en.js' "$(curl -s -H 'Cookie: fs_lang=../x' "$BASE/")"
+check "the page says its language" '<html lang="fr">' "$(curl -s -H 'Cookie: fs_lang=fr' "$BASE/")"
+for L in en ru uk es fr it de; do
+  check "texts in $L are served" "lang: '$L'" "$(curl -s "$BASE/assets/strings.$L.js")"
+done
+check "no texts in a language that is not there" 404 "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/assets/strings.xx.js")"
+
+echo "== folder names: any language on the page, Latin on disk"
+# The request bodies are built by node, so that the shell cannot damage the letters.
+body() { node -e 'process.stdout.write(JSON.stringify(JSON.parse(process.argv[1])))' "$1" > "$TMP/body.json"; }
+post() { curl -s -m 60 -b "$TMP/$1" -X POST -H 'Content-Type: application/json' --data-binary "@$KEYDIR/body.json" -w '\n%{http_code}' "$BASE$2"; }
+KEYDIR=$(cygpath -m "$TMP" 2>/dev/null || echo "$TMP")
+body '{"dir":"","name":"Привет, мир"}'
+MADE=$(post rw /api/mkdir)
+check "a Cyrillic folder gets a Latin name on disk" '"name":"Privet, mir"' "$MADE"
+[ -d "$ROOT/Privet, mir" ] && ok "the Latin folder is on disk" || bad "the Latin folder is on disk"
+node -e 'const fs=require("fs");process.exit(fs.readdirSync(process.argv[1]).every((n)=>/^[\x20-\x7e]+$/.test(n))?0:1)' "$ROOT" && ok "only Latin names in the storage root" || bad "only Latin names in the storage root"
+NAMES=$(curl -s -b "$TMP/rw" "$BASE/api/list?path=" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const e=JSON.parse(s).entries.find((e)=>e.name==="Privet, mir");console.log(e&&e.label==="Привет, мир"?"label-ok":"label-bad")})')
+check "people see the name they typed" label-ok "$NAMES"
+check "the same typed name again gets a number on disk" '"name":"Privet, mir-2"' "$(post rw /api/mkdir)"
+body '{"dir":"","name":"你好，世界"}'
+HAN=$(post rw /api/mkdir | head -1)
+echo "$HAN" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const j=JSON.parse(s);process.exit(/^[\x20-\x7e]+$/.test(j.name)&&j.label==="你好，世界"?0:1)})' && ok "a Chinese name: Latin on disk, as typed on the page" || bad "a Chinese name: $HAN"
+LONG=$(node -e 'process.stdout.write("я".repeat(180))')
+body "{\"dir\":\"\",\"name\":\"$LONG\"}"
+LONGMADE=$(post rw /api/mkdir | head -1)
+echo "$LONGMADE" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const j=JSON.parse(s);process.exit(j.name.length<=64&&j.label.length===180?0:1)})' && ok "a very long name: 64 characters on disk, all of it on the page" || bad "a very long name: $LONGMADE"
+check "a name with characters Windows refuses" '"name":"a-b"' "$(req rw POST /api/mkdir '{"dir":"","name":"a:b"}')"
+check "a taken disk name gets a number, silently" '"name":"docs-2"' "$(req rw POST /api/mkdir '{"dir":"","name":"docs"}')"
+body '{"path":"Privet, mir","name":"Здравствуй, мир"}'
+check "rename a folder" '"ok":true' "$(post rw /api/rename)"
+[ -d "$ROOT/Privet, mir" ] && ok "the folder on disk kept its name" || bad "the folder on disk kept its name"
+# Files: the same rule, with the extension kept.
+UPRU=$(put rw Docs 'Смета ремонта.xlsx' "$TMP/a.txt")
+check "a Cyrillic file gets a Latin name on disk" '"name":"Smeta remonta.xlsx"' "$UPRU"
+check "and keeps its name for people" '"label":"Смета ремонта.xlsx"' "$UPRU"
+[ -f "$ROOT/Docs/Smeta remonta.xlsx" ] && ok "the Latin file is on disk" || bad "the Latin file is on disk"
+UPRU2=$(put rw Docs 'Смета ремонта.xlsx' "$TMP/b.txt")
+check "the same name again: a number on disk" '"name":"Smeta remonta (1).xlsx"' "$UPRU2"
+check "and the same number in the shown name" '"label":"Смета ремонта (1).xlsx"' "$UPRU2"
+check "a download is saved under the original name" "filename*=UTF-8''%D0%A1%D0%BC%D0%B5%D1%82%D0%B0%20%D1%80%D0%B5%D0%BC%D0%BE%D0%BD%D1%82%D0%B0.xlsx" "$(curl -s -I -b "$TMP/rw" "$BASE/f/Docs/Smeta%20remonta.xlsx?dl=1")"
+check "a plain name stays as it is" '"label":null' "$(put rw Docs 'plain name.txt' "$TMP/a.txt")"
+body '{"path":"Docs/plain name.txt","name":"Список покупок.txt"}'
+check "rename a file to a Cyrillic name" '"ok":true' "$(post rw /api/rename)"
+[ -f "$ROOT/Docs/Spisok pokupok.txt" ] && [ ! -e "$ROOT/Docs/plain name.txt" ] && ok "the file is renamed on disk in Latin" || bad "the file is renamed on disk in Latin"
+FILES=$(curl -s -b "$TMP/rw" "$BASE/api/list?path=Docs" | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const e=JSON.parse(s).entries.find((e)=>e.name==="Spisok pokupok.txt");console.log(e&&e.label==="Список покупок.txt"?"label-ok":"label-bad")})')
+check "the renamed file shows the typed name" label-ok "$FILES"
+put rw Docs 'Spisok.txt' "$TMP/b.txt" > /dev/null
+body '{"path":"Docs/Spisok pokupok.txt","name":"Список.txt"}'
+check "a rename whose Latin form is taken gets a number on disk" '"ok":true' "$(post rw /api/rename)"
+[ -f "$ROOT/Docs/Spisok (1).txt" ] && [ -f "$ROOT/Docs/Spisok.txt" ] && ok "both files are on disk" || bad "both files are on disk"
+check "a name that is really taken is refused" '"error":"exists"' "$(req rw POST /api/rename '{"path":"Docs/Spisok (1).txt","name":"Spisok.txt"}')"
+put rw Docs 'other.txt' "$TMP/b.txt" > /dev/null
+body '{"path":"Docs/other.txt","name":"Список.txt"}'
+check "a shown name that is taken is refused" '"error":"exists"' "$(post rw /api/rename)"
+body '{"path":"Docs/Spisok (1).txt","name":"Список покупок.txt"}'
+check "rename it once more" '"ok":true' "$(post rw /api/rename)"
+check "rename it back to a plain name" '"ok":true' "$(req rw POST /api/rename '{"path":"Docs/Spisok pokupok.txt","name":"list.txt"}')"
+check "a plain name needs no shown name" '"label":null' "$(req rw GET '/api/list?path=Docs' | tr '{' '\n' | grep '"name":"list.txt"')"
+check "the uploader is kept through the renames" '"up_by":"Anna"' "$(req rw GET '/api/list?path=Docs' | tr '{' '\n' | grep '"name":"list.txt"')"
+node -e 'const fs=require("fs");const bad=[];(function walk(d){for(const n of fs.readdirSync(d)){if(!/^[\x20-\x7e]+$/.test(n))bad.push(n);const p=d+"/"+n;if(fs.statSync(p).isDirectory())walk(p)}})(process.argv[1]);process.exit(bad.length?1:0)' "$ROOT" && ok "everything made through the page is Latin on disk" || bad "everything made through the page is Latin on disk"
+check "a 201-character name refused" bad_name "$(req rw POST /api/mkdir "{\"dir\":\"\",\"name\":\"$(printf 'x%.0s' $(seq 201))\"}")"
+
+echo "== private folders"
+# The read-only user signed out in the direct link checks above.
+check "the read-only user signs in again" '"ok":true' "$(req ro POST /api/login "{\"pin\":\"$PIN_RO\"}")"
+check "the admin makes a folder" '"name":"Secret"' "$(req admin POST /api/mkdir '{"dir":"","name":"Secret"}')"
+check "a file goes in" '"name":"plan.txt"' "$(put admin Secret plan.txt "$TMP/a.txt")"
+check "a subfolder goes in" '"name":"Deep"' "$(req admin POST /api/mkdir '{"dir":"Secret","name":"Deep"}')"
+OLDLINK=$(req rw GET '/api/link?path=Secret/plan.txt' | head -1 | sed 's/.*"url":"\([^"]*\)".*/\1/')
+check "before: others see it" '"name":"Secret"' "$(req rw GET '/api/list?path=')"
+check "a user cannot make the admin's folder private" forbidden "$(req rw POST /api/private '{"path":"Secret","private":true}')"
+check "the admin makes it private" '"ok":true' "$(req admin POST /api/private '{"path":"Secret","private":true}')"
+check "the admin sees the mark" '"private":true' "$(req admin GET '/api/list?path=' | tr '{' '\n' | grep '"name":"Secret"')"
+check "inside, the admin sees it is private" '"private":true' "$(req admin GET '/api/list?path=Secret/Deep')"
+refute "gone from the list for a user" '"name":"Secret"' "$(req rw GET '/api/list?path=')"
+ROLIST=$(req ro GET '/api/list?path=')
+check "the read-only user still sees the rest" '"name":"Docs"' "$ROLIST"
+refute "gone from the list for a read-only user" '"name":"Secret"' "$ROLIST"
+for path in Secret secret SECRET Secret/Deep; do
+  check "a user cannot list $path" not_found "$(req rw GET "/api/list?path=$path")"
+done
+check "a user cannot download" 404 "$(req rw GET /f/Secret/plan.txt)"
+check "a user cannot download in another letter case" 404 "$(req rw GET /f/SECRET/PLAN.TXT)"
+check "a direct link made earlier stops working" 404 "$(curl -s -o /dev/null -w '%{http_code}' "$BASE$OLDLINK")"
+check "a user cannot make a link" not_found "$(req rw GET '/api/link?path=Secret/plan.txt')"
+check "a user cannot probe" not_found "$(req rw GET '/api/probe?path=Secret/plan.txt')"
+check "a user cannot upload into it" not_found "$(put rw Secret x.txt "$TMP/a.txt")"
+check "a user cannot upload into it, other case" not_found "$(put rw secret/deep x.txt "$TMP/a.txt")"
+check "a user cannot make a folder in it" not_found "$(req rw POST /api/mkdir '{"dir":"Secret","name":"Mine"}')"
+check "a user cannot rename it" not_found "$(req rw POST /api/rename '{"path":"Secret","name":"Open"}')"
+check "a user cannot rename a file in it" not_found "$(req rw POST /api/rename '{"path":"Secret/plan.txt","name":"p.txt"}')"
+check "a user cannot move it" '"error":"not_found"' "$(req rw POST /api/move '{"paths":["Secret"],"dest":"Docs"}')"
+check "a user cannot move a file out of it" '"error":"not_found"' "$(req rw POST /api/move '{"paths":["Secret/plan.txt"],"dest":"Docs"}')"
+check "a user cannot move anything into it" not_found "$(req rw POST /api/move '{"paths":["Docs/note (1).txt"],"dest":"Secret"}')"
+check "a user cannot delete it" '"error":"not_found"' "$(req rw POST /api/delete '{"paths":["Secret","secret/plan.txt"]}')"
+check "a user cannot describe it" not_found "$(req rw POST /api/meta '{"path":"Secret","title":"x"}')"
+check "a user cannot keep a place in it" not_found "$(req rw POST /api/listen '{"dir":"Secret","file":"plan.txt","position":1}')"
+check "a user cannot open it for everybody" not_found "$(req rw POST /api/private '{"path":"Secret","private":false}')"
+[ -f "$ROOT/Secret/plan.txt" ] && [ -d "$ROOT/Secret/Deep" ] && [ ! -e "$ROOT/Secret/x.txt" ] && [ ! -e "$ROOT/Secret/Mine" ] && ok "nothing changed on disk" || bad "nothing changed on disk"
+# The short 8.3 alias of the folder, on disks that make them.
+mkdir -p "$ROOT/Secret/LongFolderName" && printf 'alias' > "$ROOT/Secret/LongFolderName/inside.txt"
+check "the short alias of a folder name does not get in" 404 "$(req rw GET /f/Secret/LONGFO~1/inside.txt)"
+refute "the short alias of the private folder itself does not get in" 'hello world' "$(req rw GET /f/SECRET~1/plan.txt)"
+check "the admin still reads it" 'hello world' "$(req admin GET /f/Secret/plan.txt)"
+check "the admin's key reads it too" '"name":"plan.txt"' "$(curl -s -b "$TMP/admin" "$BASE/api/list?path=Secret")"
+check "the Default folder cannot be private" protected "$(req admin POST /api/private '{"path":"Default","private":true}')"
+
+check "a user makes an own folder" '"name":"Anna diary"' "$(req rw POST /api/mkdir '{"dir":"Docs","name":"Anna diary"}')"
+check "a file goes in" '"name":"day.txt"' "$(put rw 'Docs/Anna diary' day.txt "$TMP/b.txt")"
+check "the user makes it private" '"ok":true' "$(req rw POST /api/private '{"path":"Docs/Anna diary","private":true}')"
+check "the owner sees it and may change it" '"can_private":true' "$(req rw GET '/api/list?path=Docs' | tr '{' '\n' | grep 'Anna diary')"
+check "the owner reads it" second "$(req rw GET "/f/Docs/$(enc 'Anna diary')/day.txt")"
+RODOCS=$(req ro GET '/api/list?path=Docs')
+check "another user sees the other files" '"name":"2026"' "$RODOCS"
+refute "another user does not see it" 'Anna diary' "$RODOCS"
+check "another user cannot read it" 404 "$(req ro GET "/f/Docs/$(enc 'Anna diary')/day.txt")"
+check "the admin sees it and whose it is" '"private_by":"Anna"' "$(req admin GET '/api/list?path=Docs')"
+check "the admin reads it" second "$(req admin GET "/f/Docs/$(enc 'Anna diary')/day.txt")"
+check "the admin's private folder inside a shared one" '"name":"Vault"' "$(req admin POST /api/mkdir '{"dir":"Docs","name":"Vault"}')"
+check "made private" '"ok":true' "$(req admin POST /api/private '{"path":"Docs/Vault","private":true}')"
+check "the parent cannot be deleted by a user" has_private "$(req rw POST /api/delete '{"paths":["Docs"]}')"
+check "the parent cannot be moved by a user" has_private "$(req rw POST /api/move '{"paths":["Docs"],"dest":"Privet, mir"}')"
+[ -d "$ROOT/Docs/Vault" ] && ok "the parent is still there" || bad "the parent is still there"
+check "the admin removes the vault" '"done":1' "$(req admin POST /api/delete '{"paths":["Docs/Vault"]}')"
+check "a moved private folder stays private" '"done":1' "$(req rw POST /api/move "{\"paths\":[\"Docs/Anna diary\"],\"dest\":\"\"}")"
+ROLIST=$(req ro GET '/api/list?path=')
+check "the list is there" '"name":"Docs"' "$ROLIST"
+refute "still hidden after the move" 'Anna diary' "$ROLIST"
+check "still hidden by its new path" 404 "$(req ro GET "/f/$(enc 'Anna diary')/day.txt")"
+check "the owner opens it for everybody" '"ok":true' "$(req rw POST /api/private '{"path":"Anna diary","private":false}')"
+check "now everybody reads it" second "$(req ro GET "/f/$(enc 'Anna diary')/day.txt")"
+check "the admin opens the first folder again" '"ok":true' "$(req admin POST /api/private '{"path":"Secret","private":false}')"
+check "and it is back for everybody" '"name":"Secret"' "$(req rw GET '/api/list?path=')"
+PRIVLOG=$(req admin GET /api/admin/log)
+check "journal: made private" '"action":"private_on"' "$PRIVLOG"
+check "journal: opened" '"action":"private_off"' "$PRIVLOG"
 
 echo "== keys for programs (Claude Code)"
 check "a user cannot make a key" forbidden "$(req rw POST /api/admin/agent-keys '{"name":"X","write":true}')"
@@ -221,6 +377,12 @@ check "the page marks the file" '"via":"Claude Code"' "$(req rw GET '/api/list?p
 check "the page shows the admin as the author" '"up_by":"@admin"' "$(req rw GET '/api/list?path=Backups/site/2026')"
 ag key.txt -o "$TMP/back.bin" "$BASE/api/agent/download?path=Backups/site/2026/site-2026-01-05.zip" > /dev/null
 cmp -s "$TMP/blob.mp4" "$TMP/back.bin" && ok "download gives the same bytes" || bad "download gives the same bytes"
+AGQ="folder=$(enc 'Бэкапы/Мой сайт')&name=$(enc 'сайт-2026.zip')"
+AGUP=$(ag key.txt -T "$TMP/blob.mp4" "$BASE/api/agent/upload?$AGQ")
+check "a program's Cyrillic names become Latin on disk" '"path":"Bekapy/Moi sait/sait-2026.zip"' "$AGUP"
+check "the program is told the shown name" '"shown_as":"сайт-2026.zip"' "$AGUP"
+check "the same shown folder is found again, not made twice" '"path":"Bekapy/Moi sait/sait-2026 (1).zip"' "$(ag key.txt -T "$TMP/blob.mp4" "$BASE/api/agent/upload?$AGQ")"
+[ "$(ls "$ROOT" | grep -c '^Bekapy')" = 1 ] && ok "one folder on disk" || bad "one folder on disk"
 check "download of a folder refused" is_folder "$(ag key.txt "$BASE/api/agent/download?path=Backups")"
 check "describe" '"title":"Old site"' "$(ag key.txt -X POST -H 'Content-Type: application/json' -d '{"path":"Backups/site","title":"Old site"}' "$BASE/api/agent/describe")"
 check "path outside the storage refused" bad_path "$(ag key.txt --get --data-urlencode 'path=../x' "$BASE/api/agent/list")"
@@ -243,7 +405,7 @@ check "journal: key made" '"action":"agent_add"' "$KEYLOG"
 check "journal: key destroyed" '"action":"agent_remove"' "$KEYLOG"
 
 echo "== delete and journal"
-check "delete file and folder" '"done":2' "$(req rw POST /api/delete "{\"paths\":[\"Papers/note (2).txt\",\"FromExplorer\"]}")"
+check "delete file and folder" '"done":2' "$(req rw POST /api/delete "{\"paths\":[\"Docs/note (2).txt\",\"FromExplorer\"]}")"
 [ ! -e "$ROOT/FromExplorer" ] && ok "folder is gone from disk" || bad "folder is gone from disk"
 LOG=$(req admin GET /api/admin/log)
 for action in upload delete rename move mkdir; do check "journal has $action" "\"action\":\"$action\"" "$LOG"; done

@@ -89,6 +89,11 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     // did the action on a person's behalf ("Claude Code"); empty for a person.
     add_column(&conn, "meta", "via", "TEXT")?;
     add_column(&conn, "log", "via", "TEXT NOT NULL DEFAULT ''")?;
+    // Folders: the name people see when it differs from the name on disk,
+    // who created the folder, and for whom it is private (admin or u<id>).
+    add_column(&conn, "meta", "label", "TEXT")?;
+    add_column(&conn, "meta", "creator", "TEXT")?;
+    add_column(&conn, "meta", "private_of", "TEXT")?;
     Ok(conn)
 }
 
@@ -227,6 +232,25 @@ pub fn find_session(conn: &Connection, token_hash: &str) -> rusqlite::Result<Opt
     .optional()
 }
 
+pub fn session_by_id(conn: &Connection, id: i64) -> rusqlite::Result<Option<SessionRow>> {
+    conn.query_row(
+        "SELECT s.id, s.is_admin, s.user_id, u.name, u.perms
+         FROM sessions s LEFT JOIN users u ON u.id = s.user_id
+         WHERE s.id = ?1",
+        [id],
+        |r| {
+            Ok(SessionRow {
+                id: r.get(0)?,
+                is_admin: r.get(1)?,
+                user_id: r.get(2)?,
+                name: r.get(3)?,
+                perms: r.get(4)?,
+            })
+        },
+    )
+    .optional()
+}
+
 pub fn session_exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
     conn.query_row("SELECT 1 FROM sessions WHERE id = ?1", [id], |_| Ok(()))
         .optional()
@@ -248,6 +272,28 @@ pub struct MetaRow {
     pub uploaded_by: Option<String>,
     /// Program that uploaded the file for that person, if any.
     pub via: Option<String>,
+    /// Folder: the name shown to people, when it differs from the disk name.
+    pub label: Option<String>,
+    /// Folder: who created it (`admin` or `u<id>`).
+    pub creator: Option<String>,
+    /// Folder: private for this person (`admin` or `u<id>`).
+    pub private_of: Option<String>,
+}
+
+const META_COLUMNS: &str = "title, description, uploaded_at, uploaded_by, via, label, creator, private_of";
+
+/// Reads a `MetaRow` from the columns of `META_COLUMNS` that start at `at`.
+fn meta_row(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<MetaRow> {
+    Ok(MetaRow {
+        title: r.get(at)?,
+        description: r.get(at + 1)?,
+        uploaded_at: r.get(at + 2)?,
+        uploaded_by: r.get(at + 3)?,
+        via: r.get(at + 4)?,
+        label: r.get(at + 5)?,
+        creator: r.get(at + 6)?,
+        private_of: r.get(at + 7)?,
+    })
 }
 
 /// Parent path of a relative path (`a/b/c` -> `a/b`, `a` -> empty).
@@ -256,39 +302,14 @@ pub fn parent_of(path: &str) -> &str {
 }
 
 pub fn get_meta(conn: &Connection, path: &str) -> rusqlite::Result<Option<MetaRow>> {
-    conn.query_row(
-        "SELECT title, description, uploaded_at, uploaded_by, via FROM meta WHERE path = ?1",
-        [path],
-        |r| {
-            Ok(MetaRow {
-                title: r.get(0)?,
-                description: r.get(1)?,
-                uploaded_at: r.get(2)?,
-                uploaded_by: r.get(3)?,
-                via: r.get(4)?,
-            })
-        },
-    )
-    .optional()
+    conn.query_row(&format!("SELECT {META_COLUMNS} FROM meta WHERE path = ?1"), [path], |r| meta_row(r, 0))
+        .optional()
 }
 
 /// Metadata of the direct children of a folder, keyed by full relative path.
 pub fn children_meta(conn: &Connection, parent: &str) -> rusqlite::Result<HashMap<String, MetaRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT path, title, description, uploaded_at, uploaded_by, via FROM meta WHERE parent = ?1",
-    )?;
-    let rows = stmt.query_map([parent], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            MetaRow {
-                title: r.get(1)?,
-                description: r.get(2)?,
-                uploaded_at: r.get(3)?,
-                uploaded_by: r.get(4)?,
-                via: r.get(5)?,
-            },
-        ))
-    })?;
+    let mut stmt = conn.prepare(&format!("SELECT path, {META_COLUMNS} FROM meta WHERE parent = ?1"))?;
+    let rows = stmt.query_map([parent], |r| Ok((r.get::<_, String>(0)?, meta_row(r, 1)?)))?;
     rows.collect()
 }
 
@@ -301,13 +322,59 @@ pub fn set_meta_text(conn: &Connection, path: &str, title: &str, description: &s
     Ok(())
 }
 
+/// The row of a folder that has just been created.
+pub fn init_folder(conn: &Connection, path: &str, creator: &str, label: Option<&str>) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO meta(path, parent, title, description, creator, label) VALUES(?1, ?2, '', '', ?3, ?4)",
+        params![path, parent_of(path), creator, label],
+    )?;
+    Ok(())
+}
+
+/// The name people see for a folder; none shows the name on disk.
+pub fn set_label(conn: &Connection, path: &str, label: Option<&str>) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO meta(path, parent, title, description, label) VALUES(?1, ?2, '', '', ?3)
+         ON CONFLICT(path) DO UPDATE SET label = excluded.label",
+        params![path, parent_of(path), label],
+    )?;
+    Ok(())
+}
+
+/// Marks a folder private for its owner (`admin` or `u<id>`), or open again.
+pub fn set_private(conn: &Connection, path: &str, owner: Option<&str>) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO meta(path, parent, title, description, private_of) VALUES(?1, ?2, '', '', ?3)
+         ON CONFLICT(path) DO UPDATE SET private_of = excluded.private_of",
+        params![path, parent_of(path), owner],
+    )?;
+    Ok(())
+}
+
+/// Every private folder with its owner.
+pub fn private_folders(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT path, private_of FROM meta WHERE private_of IS NOT NULL")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
+pub fn user_name(conn: &Connection, id: i64) -> rusqlite::Result<Option<String>> {
+    conn.query_row("SELECT name FROM users WHERE id = ?1", [id], |r| r.get(0)).optional()
+}
+
 /// Records a fresh upload. Any older row at this path belonged to a file
 /// that is gone, so it is replaced as a whole.
-pub fn set_meta_upload(conn: &Connection, path: &str, actor: &str, via: Option<&str>) -> rusqlite::Result<()> {
+pub fn set_meta_upload(
+    conn: &Connection,
+    path: &str,
+    actor: &str,
+    via: Option<&str>,
+    label: Option<&str>,
+) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO meta(path, parent, title, description, uploaded_at, uploaded_by, via)
-         VALUES(?1, ?2, '', '', ?3, ?4, ?5)",
-        params![path, parent_of(path), now(), actor, via],
+        "INSERT OR REPLACE INTO meta(path, parent, title, description, uploaded_at, uploaded_by, via, label)
+         VALUES(?1, ?2, '', '', ?3, ?4, ?5, ?6)",
+        params![path, parent_of(path), now(), actor, via, label],
     )?;
     Ok(())
 }
@@ -416,6 +483,14 @@ pub fn add_log_via(conn: &Connection, actor: &str, via: &str, action: &str, path
     }
 }
 
+/// The journal keeps three years: older entries are removed.
+pub const LOG_KEEP_DAYS: i64 = 3 * 365;
+
+/// Removes journal entries older than `LOG_KEEP_DAYS`; returns how many.
+pub fn prune_log(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM log WHERE ts < ?1", [now() - LOG_KEEP_DAYS * 86_400])
+}
+
 /// Journal entries, newest first. `before` = 0 starts from the newest.
 pub fn list_log(conn: &Connection, before: i64, limit: i64) -> rusqlite::Result<Vec<LogRow>> {
     let mut stmt = conn.prepare(
@@ -489,4 +564,33 @@ pub fn delete_agent_key(conn: &Connection, id: i64) -> rusqlite::Result<()> {
 
 pub fn touch_agent_key(conn: &Connection, id: i64) {
     let _ = conn.execute("UPDATE agent_keys SET last_used = ?2 WHERE id = ?1", params![id, now()]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_keeps_three_years() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        add_log(&conn, "Anna", "upload", "a.txt", "1");
+        add_log_via(&conn, "@admin", "Claude Code", "upload", "b.zip", "2");
+        let old = now() - (LOG_KEEP_DAYS + 1) * 86_400;
+        conn.execute("UPDATE log SET ts = ?1 WHERE path = 'a.txt'", [old]).unwrap();
+        assert_eq!(prune_log(&conn).unwrap(), 1);
+        let left = list_log(&conn, 0, 10).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].via, "Claude Code");
+        assert_eq!(prune_log(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn new_columns_are_added_once() {
+        let conn = open(Path::new(":memory:")).unwrap();
+        // Opening an existing database runs the same step again.
+        add_column(&conn, "meta", "via", "TEXT").unwrap();
+        add_column(&conn, "log", "via", "TEXT NOT NULL DEFAULT ''").unwrap();
+        set_meta_upload(&conn, "Backups/x.zip", "@admin", Some("Claude Code"), None).unwrap();
+        assert_eq!(get_meta(&conn, "Backups/x.zip").unwrap().unwrap().via.as_deref(), Some("Claude Code"));
+    }
 }

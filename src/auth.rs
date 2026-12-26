@@ -172,6 +172,15 @@ impl Principal {
 pub fn from_headers(state: &AppState, headers: &HeaderMap) -> Option<Principal> {
     let token = cookie_token(headers)?;
     let row = db::find_session(&state.db(), &token_hash(&token)).ok()??;
+    principal_of(row)
+}
+
+/// The person behind a session, for a direct link that names its session.
+pub fn from_session(state: &AppState, session_id: i64) -> Option<Principal> {
+    principal_of(db::session_by_id(&state.db(), session_id).ok()??)
+}
+
+fn principal_of(row: db::SessionRow) -> Option<Principal> {
     if row.is_admin {
         return Some(Principal { session_id: row.id, user_id: None, name: String::new(), is_admin: true, perms: P_ALL });
     }

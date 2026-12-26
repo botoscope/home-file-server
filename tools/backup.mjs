@@ -65,7 +65,7 @@ function options(argv) {
 function readKey(file) {
   if (!existsSync(file)) {
     fail(`there is no key file at ${file}. Ask the user to open the home server page as the administrator, ` +
-      'Settings, "Ключи для Claude Code", make a key, download the key file and put it there.');
+      'Settings, "Keys for Claude Code", make a key, download the key file and put it there.');
   }
   const match = readFileSync(file, 'utf8').match(/fsk_[0-9a-f]{16,}/);
   if (!match) fail(`the key file ${file} holds no key (a line with fsk_... is expected).`);
@@ -148,7 +148,7 @@ function request(method, url, key, body) {
 function explainNetwork(error, server) {
   if (error.code === 'ENOTFOUND' || error.code === 'EAI_AGAIN') {
     return `this computer cannot find ${server}. Is it on the home network? If the name does not resolve here, ` +
-      'set HOME_SERVER_URL to the address with numbers (it is listed on the Settings page of the server), e.g. http://192.168.1.45';
+      'set HOME_SERVER_URL to the address with numbers (it is listed on the Settings page of the server), e.g. http://192.168.1.20';
   }
   if (error.code === 'ECONNREFUSED' || error.code === 'ETIMEDOUT' || error.code === 'EHOSTUNREACH') {
     return `the server at ${server} does not answer (${error.code}). Is the server computer on and on the same network?`;
@@ -173,7 +173,7 @@ try {
 }
 if (who.status === 401) fail('the server refused the key: it is wrong or the administrator destroyed it. Ask the user for a new key file.');
 if (who.status !== 200 || !who.json) fail(`unexpected answer from ${server} (HTTP ${who.status}). Is this the home file server, version with keys for programs?`);
-if (!who.json.may_create) fail('this key is read only: the administrator did not allow creating anything. Ask the user for a key with "Чтение и создание".');
+if (!who.json.may_create) fail('this key is read only: the administrator did not allow creating anything. Ask the user for a key with "Read and create".');
 
 let file = opt.source;
 let temp = null;
@@ -219,6 +219,7 @@ cleanUp();
 
 console.log('STORED on the home server');
 console.log(`  path:     ${answer.json.path}`);
+if (answer.json.shown_as) console.log(`  shown as: ${answer.json.shown_as}`);
 console.log(`  size:     ${size(bytes)} (${bytes} bytes)`);
 console.log(`  sha256:   ${local} (matches)`);
 console.log(`  open:     ${server}/#/${answer.json.path.split('/').slice(0, -1).map(encodeURIComponent).join('/')}`);

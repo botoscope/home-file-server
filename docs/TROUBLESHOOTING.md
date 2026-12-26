@@ -1,0 +1,178 @@
+# Troubleshooting
+
+Most problems are one of two kinds: the device cannot **reach** the server at all, or it cannot **find it by name**
+(`f.local`) while the address with numbers works. The first test below tells which one you have.
+
+If you are stuck, paste this page and the output of the commands in "What to collect" into your AI assistant: every
+case here says what the cause is and how to prove it.
+
+## First test: name or network?
+
+On the server computer open Settings on the page (as the administrator): section "Name on the network" lists the addresses, for
+example `http://192.168.1.20`. Or run `ipconfig` and take the IPv4 address of the Wi-Fi or Ethernet adapter.
+
+On the phone type the whole address **with `http://` in front**: `http://192.168.1.20/`
+
+| Result | Meaning | Go to |
+|---|---|---|
+| The number opens, `http://f.local/` does not | the network is fine, the name is not found | [The name does not open](#the-name-flocal-does-not-open-the-number-does) |
+| Neither opens | the phone cannot reach the computer | [Nothing opens](#nothing-opens-from-the-phone-or-another-computer) |
+| It opens on the server computer only | Windows firewall or network type | [Nothing opens](#nothing-opens-from-the-phone-or-another-computer), case 1 |
+| A search page or an HTTPS error appears | the browser changed the address | [The browser changes the address](#the-browser-changes-the-address) |
+
+## Nothing opens from the phone or another computer
+
+1. **Windows calls your network "Public".** The firewall rules of fserver are made for "Private" networks only, on
+   purpose. On a public network the page opens on the server computer and nowhere else. Check in PowerShell:
+
+   ```powershell
+   Get-NetConnectionProfile | Select-Object Name, InterfaceAlias, NetworkCategory
+   ```
+
+   If it says `Public` for your home network, change it (administrator PowerShell), or in Windows Settings, Network,
+   properties of the connection, choose "Private":
+
+   ```powershell
+   Set-NetConnectionProfile -InterfaceAlias "Wi-Fi" -NetworkCategory Private
+   ```
+
+2. **The phone is not on the same network.** It is on mobile data, on the router's guest network, or on a second
+   router or extender that makes its own network. Compare the addresses: the phone's address (Wi-Fi details) and the
+   computer's must start with the same three numbers, for example `192.168.1.`. Guest networks and "AP isolation" /
+   "client isolation" in the router settings stop devices from seeing each other: use the main network or switch the
+   isolation off.
+
+3. **A VPN is on,** on the phone or on the server computer. A VPN usually sends everything away from the home network.
+   Switch it off for the test, or allow local network access in the VPN app.
+
+4. **The service is not running or took another port.** On the server computer:
+
+   ```powershell
+   sc query fserver
+   Get-Content C:\fserver\fserver.log -Tail 20
+   ```
+
+   The log says `listening on 0.0.0.0:80`. If it says port 7777 (port 80 was taken by another program, often IIS,
+   Skype or a development web server), the address is `http://f.local:7777`.
+
+5. **The firewall rules are missing** (a security program removed them, or the executable was moved after install):
+
+   ```powershell
+   netsh advfirewall firewall show rule name="FServer HTTP"
+   netsh advfirewall firewall show rule name="FServer mDNS"
+   ```
+
+   If they are not there, run `fserver.exe uninstall` and `fserver.exe install` again from the folder where the
+   executable lives. A third-party firewall or antivirus suite has its own list: allow `fserver.exe` there.
+
+6. **The computer sleeps.** A sleeping computer answers nobody. Set "Sleep: never" in the Windows power settings for a
+   computer that is a server.
+
+## The name `f.local` does not open, the number does
+
+Names that end in `.local` are found by asking the whole local network "who is f.local?" (mDNS). There is no central
+list, so several things can get in the way.
+
+1. **An old Android.** Android resolves `.local` names in browsers from version 12 on. On Android 11 and older the name
+   never works: use the number.
+
+2. **How phones ask, and why fserver answers twice.** Computers ask the question from port 5353 and listen for answers
+   sent to the whole group. Android asks from a random port and expects the answer to come back to that port only
+   (a "one-shot" query, RFC 6762 section 6.7). Many mDNS libraries answer only to the group, and the phone never hears
+   it. fserver has its own small responder for these questions (`src/mdns.rs`). You can test it from any computer with
+   Node:
+
+   ```
+   node tests/mdns-query.mjs f.local
+   ```
+
+   It asks the way a phone does and prints the address it got, or `NO ANSWER`.
+
+3. **The router does not pass multicast** between Wi-Fi and cable, or between the 2.4 GHz and 5 GHz parts, or through
+   an extender. Look in the router settings for "multicast", "IGMP snooping", "mDNS" or "Bonjour" and allow it. A test:
+   connect the phone and the server to the same router and the same band.
+
+4. **Another device has the same name.** Two servers both called `f` fight over the name. Change the name in Settings
+   ("Name on the network") on one of them.
+
+5. **Another program on the server holds UDP port 5353 for itself only.** fserver shares the port, most programs do
+   too (Chrome, Bonjour, Windows itself). Check who is there:
+
+   ```powershell
+   netstat -ano -p UDP | findstr :5353
+   ```
+
+6. **iPhone and iPad.** Safari finds `.local` names with Bonjour. Other browsers on iOS (Chrome, Firefox) need the
+   permission Settings, Privacy and Security, Local Network for that browser. The author has not tested an iPhone.
+
+7. **Linux** needs Avahi with `nss-mdns`, or `systemd-resolved` with mDNS enabled, to resolve `.local` names.
+
+If the name stays unreliable, use the number and make it permanent: in the router, reserve the address for the server
+computer (DHCP reservation), then add the page to the phone's home screen or bookmarks. Some routers also let you give
+a device a local name of your own.
+
+## The browser changes the address
+
+- Typing `f.local` without `http://` makes Chrome on a phone search the web for it. Type `http://f.local/` once (the
+  slash at the end helps), then bookmark it or add it to the home screen.
+- "Always use secure connections" / HTTPS-first mode tries `https://f.local`, which does not exist: this server has no
+  HTTPS. Choose "Continue to site" on the warning, or type the address with `http://`. A saved bookmark with `https://`
+  has to be edited.
+- A browser's "secure DNS" or a phone's "Private DNS" does not affect `.local` names, but an ad-blocking DNS app that
+  works as a local VPN can: switch it off for the test.
+
+## Uploads
+
+- **"Error 0x800700AA: The requested resource is in use" when choosing a file from a phone connected by a USB cable.**
+  That is Windows, not the server: a phone on a cable is not a disk, Windows first copies the file from the phone to a
+  temporary place, and that copy failed (the phone was busy with the file, or the folder was open in Explorer).
+  Unplug and plug the phone again and choose the file without opening the folder in Explorer first, or simply open
+  the server's page on the phone itself and upload from there over Wi-Fi.
+- **The upload stops with a reason on the page.** The page tells three cases apart: the server refused the file (the
+  reason is shown: no rights, the folder is gone, the disk is full, a bad name), the browser could not read the file
+  any more (it was moved, changed or the device went away), or the connection was lost. `fserver.log` has a line for
+  each upload that did not finish, with the number of bytes that arrived.
+- **A big upload from a phone breaks when the screen turns off.** Phones cut the network of a browser in the
+  background. Keep the page open and the screen on until it finishes.
+
+## Sign-in
+
+- **"Too many attempts".** Five wrong PINs from one device pause sign-in from that device for a minute. Wait.
+- **Forgot the super-password.** It cannot be changed on the page. Stop the service, delete `fserver.db` next to the
+  executable, start the service: the first-run page comes back. Files stay; people, descriptions and the journal are
+  lost.
+
+## Programs with a key (Claude Code)
+
+- **401 on every request:** the key is wrong or was destroyed on the settings page. Make a new one.
+- **403 "forbidden":** the key was made as read only.
+- **`bad_path` or `bad_name` with non-English names:** Windows shells damage such text in `curl` arguments. Use
+  `tools/backup.mjs` (it encodes names itself) or percent-encode the name.
+- **The script cannot find `f.local`:** set the environment variable `HOME_SERVER_URL` to the address with numbers.
+
+## What to collect before asking for help
+
+On the server computer, in PowerShell:
+
+```powershell
+sc query fserver
+Get-Content C:\fserver\fserver.log -Tail 40
+Get-NetConnectionProfile | Select-Object Name, InterfaceAlias, NetworkCategory
+ipconfig | findstr IPv4
+netsh advfirewall firewall show rule name="FServer HTTP"
+netsh advfirewall firewall show rule name="FServer mDNS"
+netstat -ano -p UDP | findstr :5353
+```
+
+From another computer on the same network:
+
+```powershell
+ping f.local
+Resolve-DnsName f.local
+curl.exe -s http://f.local/api/state
+curl.exe -s http://<address with numbers>/api/state
+```
+
+And from the phone: its model and Android or iOS version, its Wi-Fi address, the exact text typed into the address bar
+and what the browser showed. The answer `{"lock":null,"setup":true,"user":null}` from `/api/state` means the server
+is reachable and everything else is a matter of the name or the browser.

@@ -1,5 +1,5 @@
 //! API error type. The server only sends short error codes; the texts for
-//! people live in the frontend (`web/strings.js`).
+//! people live in the frontend (`web/strings.<language>.js`).
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};

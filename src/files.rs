@@ -210,6 +210,10 @@ pub fn list_dir(state: &AppState, root: &Path, rel: &str) -> ApiResult<Value> {
             "up_at": meta.uploaded_at,
             "up_by": meta.uploaded_by,
             "via": meta.via,
+            "label": meta.label,
+            // For the caller only: taken out before the answer leaves.
+            "creator": meta.creator,
+            "private_of": meta.private_of,
         }));
         seen.insert(path);
     }
@@ -410,7 +414,7 @@ pub async fn upload(
 ) -> ApiResult<Json<Value>> {
     user.require(P_UPLOAD)?;
     let target = UploadTarget {
-        dir: query.dir,
+        dir: crate::access::resolve(&state, &user, &clean_rel(&query.dir)?)?,
         name: query.name,
         mtime: query.mtime,
         id: query.id,
@@ -419,7 +423,7 @@ pub async fn upload(
         hash: false,
     };
     let done = receive_upload(&state, addr.ip(), trace, target, &headers, body).await?;
-    Ok(Json(json!({ "name": done.name, "size": done.size })))
+    Ok(Json(json!({ "name": done.name, "label": done.label, "size": done.size })))
 }
 
 /// Where an upload goes and on whose behalf.
@@ -438,7 +442,10 @@ pub struct UploadTarget {
 }
 
 pub struct Uploaded {
+    /// Name on disk.
     pub name: String,
+    /// Name people see, when it differs from the name on disk.
+    pub label: Option<String>,
     pub rel: String,
     pub size: u64,
     pub sha256: Option<String>,
@@ -528,7 +535,9 @@ pub async fn receive_upload(
     note.finished = true;
     let file = writer.into_inner().into_std().await;
 
-    let name = query.name.clone();
+    // On disk the file gets a Latin name; people see the original one.
+    let wanted = crate::access::latin_file_name(&query.name);
+    let name = wanted.clone();
     // A missing, negative or otherwise odd time simply leaves "now" on the file.
     let mtime = query.mtime.as_deref().and_then(|v| v.parse::<u64>().ok()).filter(|ms| *ms > 0);
     let temp_for_task = temp.clone();
@@ -542,18 +551,38 @@ pub async fn receive_upload(
     .await??;
     guard.0 = None;
 
+    let label = shown_name(query.name.trim(), &wanted, &final_name);
     let rel = join_rel(&dir_rel, &final_name);
     {
         let conn = state.db();
-        db::set_meta_upload(&conn, &rel, &query.actor, query.via.as_deref())?;
+        db::set_meta_upload(&conn, &rel, &query.actor, query.via.as_deref(), label.as_deref())?;
         db::add_log_via(&conn, &query.actor, query.via.as_deref().unwrap_or(""), "upload", &rel, &total.to_string());
     }
     Ok(Uploaded {
         name: final_name,
+        label,
         rel,
         size: total,
         sha256: hasher.map(|h| to_hex(&h.finalize())),
     })
+}
+
+/// The name people see for an uploaded file: the original one, with the
+/// same " (1)" the disk name got when it was taken. None when the name on
+/// disk already says it.
+fn shown_name(original: &str, wanted: &str, placed: &str) -> Option<String> {
+    let shown = if placed == wanted {
+        original.to_string()
+    } else {
+        let (wanted_stem, wanted_ext) = split_name(wanted);
+        let number = placed
+            .strip_prefix(wanted_stem)
+            .and_then(|rest| rest.strip_suffix(wanted_ext))
+            .unwrap_or("");
+        let (stem, ext) = split_name(original);
+        format!("{stem}{number}{ext}")
+    };
+    (shown != placed).then_some(shown)
 }
 
 /// Gives the uploaded file its final name. If the name is taken, ` (1)`,
@@ -674,13 +703,20 @@ async fn serve_inner(
     if rel.is_empty() {
         return Err(ApiError::not_found());
     }
-    let signed = match (query.u, query.k.as_deref()) {
-        (Some(session), Some(signature)) => auth::check_link(state, session, &rel, signature),
-        _ => false,
+    // Who asks: a program with a key (checked by the caller), the session
+    // named in a signed direct link, or the session cookie.
+    let rel = if trusted {
+        rel
+    } else {
+        let viewer = match (query.u, query.k.as_deref()) {
+            (Some(session), Some(signature)) if auth::check_link(state, session, &rel, signature) => {
+                auth::from_session(state, session)
+            }
+            _ => auth::from_headers(state, headers),
+        };
+        let viewer = viewer.ok_or_else(ApiError::auth)?;
+        crate::access::resolve(state, &viewer, &rel)?
     };
-    if !trusted && !signed && auth::from_headers(state, headers).is_none() {
-        return Err(ApiError::auth());
-    }
 
     let root = state.root()?;
     let mut file = tokio::fs::File::open(abs(&root, &rel)).await?;
@@ -718,9 +754,12 @@ async fn serve_inner(
         out.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     }
     let disposition = if query.dl.is_some() { "attachment" } else { "inline" };
+    // A downloaded file is saved under the name people see.
+    let shown = db::get_meta(&state.db(), &rel).ok().flatten().and_then(|m| m.label);
+    let save_as = shown.as_deref().unwrap_or(name);
     out.insert(
         CONTENT_DISPOSITION,
-        header(&format!("{disposition}; filename*=UTF-8''{}", utf8_percent_encode(name, FILENAME_SET))),
+        header(&format!("{disposition}; filename*=UTF-8''{}", utf8_percent_encode(save_as, FILENAME_SET))),
     );
 
     let mut range = match headers.get(RANGE).and_then(|v| v.to_str().ok()) {

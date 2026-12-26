@@ -1,5 +1,5 @@
 // Home file server: the whole interface. Plain DOM, no libraries.
-// Texts come from strings.js (S), icons from icons.js (ICONS).
+// Texts come from strings.<language>.js (S), icons from icons.js (ICONS).
 'use strict';
 
 (function () {
@@ -74,12 +74,12 @@
       unit++;
     }
     const digits = unit === 0 ? 0 : value < 10 ? 2 : value < 100 ? 1 : 0;
-    return value.toFixed(digits).replace('.', ',') + ' ' + S.units[unit];
+    return value.toFixed(digits).replace('.', S.decimal) + ' ' + S.units[unit];
   }
 
   function fmtDate(seconds) {
     if (!seconds) return '—';
-    return new Date(seconds * 1000).toLocaleString('ru-RU', {
+    return new Date(seconds * 1000).toLocaleString(S.locale, {
       day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
     });
   }
@@ -113,6 +113,18 @@
     return dir === '' && entry.dir && entry.name.toLowerCase() === PROTECTED_DIR;
   }
 
+  // A folder is shown under the name people gave it; the name on disk is
+  // Latin and may differ.
+  function shown(entry) {
+    return entry.label || entry.name;
+  }
+
+  function privateChip(entry) {
+    if (!entry.private) return null;
+    const text = entry.private_by ? S.private_chip + ' · ' + actorName(entry.private_by) : S.private_chip;
+    return h('span', { class: 'via-chip private-chip', text: text });
+  }
+
   // `via` is the program that did it for that person ("Claude Code").
   function actorName(actor, via) {
     const name = actor === ADMIN_ACTOR ? S.admin_name : actor;
@@ -130,7 +142,7 @@
       const pb = isProtected(dir, b) ? 0 : 1;
       if (pa !== pb) return pa - pb;
       if (a.dir !== b.dir) return a.dir ? -1 : 1;
-      return a.name.localeCompare(b.name, 'ru', { numeric: true, sensitivity: 'base' });
+      return shown(a).localeCompare(shown(b), S.lang, { numeric: true, sensitivity: 'base' });
     });
   }
 
@@ -364,6 +376,8 @@
 
   // -------------------------------------------------------- boot / auth
 
+  document.title = S.app_title;
+
   async function boot() {
     let info;
     try {
@@ -392,6 +406,27 @@
     renderLogin(0);
   }
 
+  // ----------------------------------------------------------- language
+
+  // The languages of the interface, each under its own name. The texts
+  // are in web/strings.<code>.js; the server sends the file of the
+  // language kept in this cookie, else of the browser's language.
+  const LANGS = [
+    ['en', 'English'], ['ru', 'Русский'], ['uk', 'Українська'], ['es', 'Español'],
+    ['fr', 'Français'], ['it', 'Italiano'], ['de', 'Deutsch'],
+  ];
+
+  function langPicker() {
+    const select = h('select', { class: 'input lang-select', 'aria-label': S.settings_lang },
+      LANGS.map(function (lang) { return h('option', { value: lang[0], text: lang[1] }); }));
+    select.value = S.lang;
+    select.addEventListener('change', function () {
+      document.cookie = 'fs_lang=' + select.value + '; Max-Age=31536000; Path=/; SameSite=Lax';
+      location.reload();
+    });
+    return select;
+  }
+
   function authCard(title, intro, fields, submitText, onSubmit) {
     const errorEl = h('div', { class: 'form-error', role: 'alert' });
     const button = h('button', { class: 'btn primary block', type: 'submit', text: submitText });
@@ -405,7 +440,7 @@
       onSubmit({ error: function (text) { errorEl.textContent = text || ''; }, button: button });
     });
     $app.textContent = '';
-    $app.appendChild(h('div', { class: 'auth' }, form));
+    $app.appendChild(h('div', { class: 'auth' }, h('div', { class: 'auth-col' }, form, h('div', { class: 'auth-lang' }, langPicker()))));
     return { errorEl: errorEl, button: button };
   }
 
@@ -515,6 +550,7 @@
     $app.appendChild(h('header', { class: 'top' },
       h('a', { class: 'brand', href: '#/' }, ico('logo'), h('span', { text: S.app_title })),
       h('span', { class: 'grow' }),
+      h('a', { class: 'icon-btn settings-btn', href: '#~settings', title: S.menu_settings, 'aria-label': S.menu_settings }, ico('gear')),
       h('button', { class: 'btn ghost user-btn', type: 'button', onclick: function (e) { userMenu(e.currentTarget); } },
         ico('user'), h('span', { class: 'user-name', text: name }), ico('chev_down', 'small'))));
     $app.appendChild(h('main', { id: 'main' }));
@@ -525,7 +561,7 @@
     openMenu(anchor, [
       { icon: 'home', text: S.menu_files, action: function () { location.hash = '#/'; } },
       st.user.admin && { icon: 'log', text: S.menu_log, action: function () { location.hash = '#~log'; } },
-      st.user.admin && { icon: 'settings', text: S.menu_settings, action: function () { location.hash = '#~settings'; } },
+      { icon: 'gear', text: S.menu_settings, action: function () { location.hash = '#~settings'; } },
       { icon: 'logout', text: S.logout, action: logout },
     ]);
   }
@@ -547,7 +583,7 @@
     if (target.view === 'log' && st.user.admin) {
       st.view = 'log';
       renderLog();
-    } else if (target.view === 'settings' && st.user.admin) {
+    } else if (target.view === 'settings') {
       st.view = 'settings';
       renderSettings();
     } else {
@@ -571,7 +607,7 @@
 
   // Breadcrumbs. Without `onPick` they are links, with it they are buttons
   // (used inside the folder picker).
-  function crumbs(path, onPick) {
+  function crumbs(path, onPick, labels) {
     const nav = h('nav', { class: 'crumbs', 'aria-label': S.root_name });
     const parts = path ? path.split('/') : [];
     function item(label, target, isLast, isRoot) {
@@ -585,7 +621,7 @@
     parts.forEach(function (part, i) {
       acc = joinPath(acc, part);
       nav.appendChild(ico('chev_right', 'small sep'));
-      nav.appendChild(item(part, acc, i === parts.length - 1, false));
+      nav.appendChild(item((labels && labels[i]) || part, acc, i === parts.length - 1, false));
     });
     // On a narrow screen a long path scrolls; show its end.
     setTimeout(function () { nav.scrollLeft = nav.scrollWidth; }, 0);
@@ -662,12 +698,17 @@
   function renderFiles() {
     const data = st.listing;
     const main = mainEl('files');
-    const head = h('div', { class: 'files-head' }, crumbs(st.path));
+    const head = h('div', { class: 'files-head' }, crumbs(st.path, null, data.crumbs));
+    const own = Object.assign({
+      name: st.path.split('/').pop(), dir: true, kind: 'folder', title: data.title, desc: data.desc,
+      label: data.crumbs && data.crumbs.length ? data.crumbs[data.crumbs.length - 1] : null,
+    }, data.own || {});
+    if (data.private) head.appendChild(privateChip(own.private ? own : { private: true }));
     if (st.path) {
       head.appendChild(h('button', {
         class: 'icon-btn', type: 'button', title: S.act_props, 'aria-label': S.act_props,
         onclick: function () {
-          openProps({ name: st.path.split('/').pop(), dir: true, kind: 'folder', title: data.title, desc: data.desc }, parentPath(st.path));
+          openProps(own, parentPath(st.path));
         },
       }, ico('info')));
     }
@@ -780,7 +821,7 @@
     }
 
     function trackTitle(entry) {
-      return entry.title || entry.name.replace(/\.[^.]+$/, '');
+      return entry.title || shown(entry).replace(/\.[^.]+$/, '');
     }
 
     function clock(seconds) {
@@ -1084,7 +1125,7 @@
 
     const check = h('span', { class: 'c-check' });
     if (!fixed && (can(P.MOVE) || can(P.DELETE))) {
-      const box = h('input', { class: 'check', type: 'checkbox', 'aria-label': S.select_item + ': ' + entry.name });
+      const box = h('input', { class: 'check', type: 'checkbox', 'aria-label': S.select_item + ': ' + shown(entry) });
       box.checked = st.sel.has(entry.name);
       // Shift + click ticks (or clears) everything between this row and the
       // row clicked before, the way spreadsheets and file managers do.
@@ -1116,7 +1157,7 @@
 
     row.appendChild(h('span', { class: 'c-icon' }, ico('t_' + entry.kind, 'ft ft-' + entry.kind)));
 
-    const link = h('a', { class: 'name', href: entry.dir ? pathHash(path) : fileUrl(path), text: entry.name });
+    const link = h('a', { class: 'name', href: entry.dir ? pathHash(path) : fileUrl(path), text: shown(entry) });
     link.addEventListener('click', function (e) {
       // Ctrl, Shift or the middle button open the item in a new tab as usual.
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
@@ -1132,7 +1173,8 @@
             onclick: function () { openUnknownInfo(entry); },
           }, 'i')
           : null,
-        entry.via ? h('span', { class: 'via-chip', title: t('via_title', { name: entry.via }), text: entry.via }) : null),
+        entry.via ? h('span', { class: 'via-chip', title: t('via_title', { name: entry.via }), text: entry.via }) : null,
+        privateChip(entry)),
       entry.title ? h('span', { class: 'caption', text: entry.title }) : null,
       h('span', { class: 'sub', text: sub + ' · ' + fmtDate(entry.mtime) })));
 
@@ -1140,7 +1182,7 @@
     row.appendChild(h('span', { class: 'c-date', text: fmtDate(entry.mtime) }));
     row.appendChild(h('span', { class: 'c-more' },
       h('button', {
-        class: 'icon-btn', type: 'button', title: S.actions, 'aria-label': S.actions + ': ' + entry.name,
+        class: 'icon-btn', type: 'button', title: S.actions, 'aria-label': S.actions + ': ' + shown(entry),
         onclick: function (e) { entryMenu(e.currentTarget, entry); },
       }, ico('more'))));
     return row;
@@ -1204,10 +1246,10 @@
   }
 
   function newFolder(dir, after) {
-    const input = h('input', { class: 'input', type: 'text', maxlength: '255', autocomplete: 'off', 'data-autofocus': '1' });
+    const input = h('input', { class: 'input', type: 'text', maxlength: '200', autocomplete: 'off', 'data-autofocus': '1' });
     modal({
       title: S.new_folder_title,
-      body: field(S.new_folder_label, input),
+      body: field(S.new_folder_label, input, S.new_folder_hint),
       okText: S.create,
       submit: async function () {
         const name = input.value.trim();
@@ -1220,17 +1262,17 @@
 
   function renameEntry(entry) {
     const input = h('input', {
-      class: 'input', type: 'text', maxlength: '255', autocomplete: 'off', value: entry.name,
+      class: 'input', type: 'text', maxlength: entry.dir ? '200' : '255', autocomplete: 'off', value: shown(entry),
       'data-autofocus': '1', 'data-select': entry.dir ? 'all' : 'stem',
     });
     modal({
       title: S.rename_title,
-      body: field(S.rename_label, input),
+      body: field(S.rename_label, input, entry.dir ? S.rename_folder_hint : null),
       okText: S.act_rename,
       submit: async function () {
         const name = input.value.trim();
         if (!name) return false;
-        if (name !== entry.name) await api('POST', '/api/rename', { path: joinPath(st.path, entry.name), name: name });
+        if (name !== shown(entry)) await api('POST', '/api/rename', { path: joinPath(st.path, entry.name), name: name });
       },
       done: function () {
         st.sel.delete(entry.name);
@@ -1252,7 +1294,7 @@
   async function deleteItems(entries) {
     const dir = st.path;
     const text = entries.length === 1
-      ? t(entries[0].dir ? 'delete_one_dir' : 'delete_one', { name: entries[0].name })
+      ? t(entries[0].dir ? 'delete_one_dir' : 'delete_one', { name: shown(entries[0]) })
       : t('delete_many', { n: entries.length });
     const yes = await confirmDialog({ title: S.delete_title, text: text, okText: S.act_delete, danger: true });
     if (!yes) return;
@@ -1294,14 +1336,18 @@
       const listHost = h('div', { class: 'picker-list' });
 
       async function load() {
-        crumbsHost.textContent = '';
-        crumbsHost.appendChild(crumbs(current, function (target) { current = target; load(); }));
+        const drawCrumbs = function (labels) {
+          crumbsHost.textContent = '';
+          crumbsHost.appendChild(crumbs(current, function (target) { current = target; load(); }, labels));
+        };
+        drawCrumbs(null);
         listHost.textContent = '';
         listHost.appendChild(h('div', { class: 'muted pad', text: S.loading }));
         const path = current;
         try {
           const data = await api('GET', '/api/list?path=' + encodeURIComponent(path));
           if (path !== current) return;
+          drawCrumbs(data.crumbs);
           const dirs = sortEntries(data.entries.filter(function (e) { return e.dir; }), path);
           listHost.textContent = '';
           if (!dirs.length) listHost.appendChild(h('div', { class: 'muted pad', text: S.move_no_folders }));
@@ -1311,7 +1357,7 @@
             listHost.appendChild(h('button', {
               class: 'picker-row', type: 'button', disabled: isBlocked,
               onclick: function () { current = target; load(); },
-            }, ico('t_folder', 'ft ft-folder'), h('span', { class: 'grow', text: entry.name }), ico('chev_right', 'small')));
+            }, ico('t_folder', 'ft ft-folder'), h('span', { class: 'grow', text: shown(entry) }), privateChip(entry), ico('chev_right', 'small')));
           });
         } catch (e) {
           listHost.textContent = '';
@@ -1356,7 +1402,8 @@
 
     const facts = h('dl', { class: 'info' });
     facts.appendChild(infoRow(S.props_type, entry.dir ? S.kinds.folder : S.kinds[entry.kind] + (entry.mime ? ' · ' + entry.mime : '')));
-    if (!entry.dir) facts.appendChild(infoRow(S.props_size, fmtSize(entry.size) + (entry.size >= 1024 ? ' (' + entry.size.toLocaleString('ru-RU') + ' ' + S.units[0] + ')' : '')));
+    if (!entry.dir) facts.appendChild(infoRow(S.props_size, fmtSize(entry.size) + (entry.size >= 1024 ? ' (' + entry.size.toLocaleString(S.locale) + ' ' + S.units[0] + ')' : '')));
+    if (entry.label) facts.appendChild(infoRow(S.props_disk_name, entry.name));
     if (entry.ctime) facts.appendChild(infoRow(S.props_created, fmtDate(entry.ctime)));
     if (entry.mtime) facts.appendChild(infoRow(S.props_modified, fmtDate(entry.mtime)));
     if (!entry.dir) {
@@ -1364,17 +1411,32 @@
       if (entry.up_by) facts.appendChild(infoRow(S.props_uploaded_by, actorName(entry.up_by, entry.via)));
     }
 
+    // A private folder: only its owner and the administrator see it.
+    const lock = h('input', { type: 'checkbox', class: 'check' });
+    lock.checked = !!entry.private;
+    const lockRow = entry.dir && entry.can_private
+      ? h('label', { class: 'private-row' }, lock,
+        h('span', { class: 'private-text' },
+          h('span', { class: 'private-title', text: S.private_label }),
+          h('span', { class: 'field-hint', text: st.user.admin ? S.private_hint_admin : S.private_hint_user })))
+      : null;
+
     modal({
       title: S.props_title,
       body: [
-        h('div', { class: 'props-head' }, ico('t_' + entry.kind, 'ft ft-' + entry.kind + ' big'), h('div', { class: 'props-name', text: entry.name })),
+        h('div', { class: 'props-head' }, ico('t_' + entry.kind, 'ft ft-' + entry.kind + ' big'),
+          h('div', { class: 'props-name', text: shown(entry) }), privateChip(entry)),
         field(S.props_caption, title),
         field(S.props_desc, desc),
+        lockRow,
         facts,
       ],
       okText: S.save,
-      submit: editable
-        ? async function () { await api('POST', '/api/meta', { path: path, title: title.value, desc: desc.value }); }
+      submit: editable || lockRow
+        ? async function () {
+          if (editable) await api('POST', '/api/meta', { path: path, title: title.value, desc: desc.value });
+          if (lockRow && lock.checked !== !!entry.private) await api('POST', '/api/private', { path: path, private: lock.checked });
+        }
         : null,
       done: function () {
         toast(S.saved);
@@ -1417,7 +1479,7 @@
     modal({
       title: S.unknown_title,
       body: [
-        h('div', { class: 'props-head' }, ico('t_unknown', 'ft ft-unknown big'), h('div', { class: 'props-name', text: entry.name })),
+        h('div', { class: 'props-head' }, ico('t_unknown', 'ft ft-unknown big'), h('div', { class: 'props-name', text: shown(entry) })),
         facts,
         h('h3', { class: 'sub-title', text: S.unknown_why }),
         h('p', { class: 'modal-text', text: why }),
@@ -1495,7 +1557,7 @@
   // Video plays in the page; seeking works through HTTP Range requests.
   function openVideo(entry) {
     const path = joinPath(st.path, entry.name);
-    const title = h('div', { class: 'viewer-title', text: entry.title ? entry.title + ' · ' + entry.name : entry.name });
+    const title = h('div', { class: 'viewer-title', text: entry.title ? entry.title + ' · ' + shown(entry) : shown(entry) });
     const video = h('video', { class: 'viewer-media', controls: true, autoplay: true, playsinline: true, preload: 'metadata', src: fileUrl(path) });
     const failed = h('div', { class: 'viewer-msg', hidden: true, text: S.view_video_failed });
     video.addEventListener('error', function () {
@@ -1632,7 +1694,8 @@
           data = JSON.parse(xhr.responseText);
         } catch (e) { /* not JSON */ }
         if (xhr.status === 200 && data) {
-          finish(item, 'done', data.name === item.file.name ? S.upload_done : t('upload_done_renamed', { name: data.name }));
+          const saved = data.label || data.name;
+          finish(item, 'done', saved === item.file.name ? S.upload_done : t('upload_done_renamed', { name: saved }));
           if (st.user && st.view === 'files' && st.path === item.dir) reloadSoon();
         } else {
           const code = data && data.error;
@@ -1811,14 +1874,16 @@
         return;
       }
       const files = [];
-      let skipped = false;
+      const folders = [];
       const list = e.dataTransfer.items;
       if (list && list.length && list[0].webkitGetAsEntry) {
+        // The entries have to be taken now: after the event the browser
+        // forgets what was dropped.
         for (let i = 0; i < list.length; i++) {
           if (list[i].kind !== 'file') continue;
           const fsEntry = list[i].webkitGetAsEntry();
           if (fsEntry && fsEntry.isDirectory) {
-            skipped = true;
+            folders.push(fsEntry);
             continue;
           }
           const file = list[i].getAsFile();
@@ -1827,10 +1892,73 @@
       } else {
         Array.prototype.push.apply(files, e.dataTransfer.files);
       }
-      if (skipped) toast(S.drop_folders_skipped, 'error');
-      if (files.length) uploads.add(files, st.path);
-      else if (!skipped) toast(S.drop_no_files, 'error');
+      const dir = st.path;
+      if (files.length) uploads.add(files, dir);
+      if (folders.length) {
+        if (can(P.MKDIR)) uploadFolders(folders, dir);
+        else toast(S.drop_folders_skipped, 'error');
+      } else if (!files.length) {
+        toast(S.drop_no_files, 'error');
+      }
     });
+
+    // A dropped folder arrives as a tree. The same tree is made on the
+    // server (the names on disk are the server's choice), then every file
+    // is uploaded into its folder.
+    function readFolder(entry) {
+      return new Promise(function (resolve) {
+        const node = { name: entry.name, files: [], folders: [] };
+        const reader = entry.createReader();
+        const jobs = [];
+        (function next() {
+          // The browser hands out the entries of a folder in portions.
+          reader.readEntries(function (batch) {
+            if (!batch.length) {
+              Promise.all(jobs).then(function () { resolve(node); });
+              return;
+            }
+            batch.forEach(function (child) {
+              if (child.isDirectory) {
+                jobs.push(readFolder(child).then(function (sub) { node.folders.push(sub); }));
+              } else {
+                jobs.push(new Promise(function (done) {
+                  child.file(function (file) { node.files.push(file); done(); }, function () { node.unread = true; done(); });
+                }));
+              }
+            });
+            next();
+          }, function () {
+            node.unread = true;
+            Promise.all(jobs).then(function () { resolve(node); });
+          });
+        })();
+      });
+    }
+
+    async function sendFolder(node, dir, report) {
+      const made = await api('POST', '/api/mkdir', { dir: dir, name: node.name });
+      const target = joinPath(dir, made.name);
+      report.folders++;
+      if (node.unread) report.unread = true;
+      if (node.files.length) {
+        report.files += node.files.length;
+        uploads.add(node.files, target);
+      }
+      for (let i = 0; i < node.folders.length; i++) await sendFolder(node.folders[i], target, report);
+    }
+
+    async function uploadFolders(entries, dir) {
+      const report = { folders: 0, files: 0, unread: false };
+      try {
+        const trees = await Promise.all(entries.map(readFolder));
+        for (let i = 0; i < trees.length; i++) await sendFolder(trees[i], dir, report);
+      } catch (err) {
+        toast(errText(err), 'error');
+      }
+      if (report.folders) toast(t('drop_folders_made', { n: report.folders, files: report.files }));
+      if (report.unread) toast(S.drop_folder_unread, 'error');
+      if (st.view === 'files' && st.path === dir) loadFiles();
+    }
   })();
 
   // ------------------------------------------------------ admin: journal
@@ -1844,6 +1972,7 @@
   function renderLog() {
     const main = mainEl('page');
     main.appendChild(pageHead(S.log_title));
+    main.appendChild(h('p', { class: 'field-hint log-hint', text: S.log_keep_hint }));
     const table = h('div', { class: 'log card', hidden: true });
     table.appendChild(h('div', { class: 'log-row log-head' },
       h('span', { text: S.log_when }), h('span', { text: S.log_who }),
@@ -1861,6 +1990,7 @@
       if (item.action === 'upload') return fmtSize(item.detail);
       if (item.action === 'delete' && item.detail === 'dir') return S.log_folder;
       if (item.action === 'agent_add' || item.action === 'agent_remove') return item.detail;
+      if (item.action === 'mkdir' && item.detail) return t('log_shown_as', { name: item.detail });
       return '';
     }
 
@@ -1886,7 +2016,9 @@
         const extra = detail(item);
         table.appendChild(h('div', { class: 'log-row' },
           h('span', { class: 'log-when', text: fmtDate(item.ts) }),
-          h('span', { class: 'log-who', text: actorName(item.actor, item.via) }),
+          h('span', { class: 'log-who' },
+            h('span', { class: 'log-who-name', text: actorName(item.actor) }),
+            item.via ? h('span', { class: 'log-via', text: t('via_only', { name: item.via }) }) : null),
           h('span', { class: 'log-what log-' + item.action, text: S.log_actions[item.action] || item.action }),
           h('span', { class: 'log-object' },
             h('span', { class: 'log-path', text: item.path }),
@@ -1898,11 +2030,18 @@
     load();
   }
 
-  // ----------------------------------------------------- admin: settings
+  // ----------------------------------------------------------- settings
 
+  // One page for everything: the language for everybody, the rest for
+  // the administrator.
   async function renderSettings() {
     const main = mainEl('page');
     main.appendChild(pageHead(S.settings_title));
+    main.appendChild(h('section', { class: 'card section' },
+      h('h2', { text: S.settings_lang }),
+      h('p', { class: 'field-hint', text: S.settings_lang_hint }),
+      langPicker()));
+    if (!st.user.admin) return;
     const status = h('div', { class: 'muted pad', text: S.loading });
     main.appendChild(status);
     let config;

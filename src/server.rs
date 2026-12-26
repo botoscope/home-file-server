@@ -42,6 +42,7 @@ fn router(state: Shared) -> Router {
         .route("/api/move", post(api::move_items))
         .route("/api/delete", post(api::delete_items))
         .route("/api/meta", post(api::set_meta))
+        .route("/api/private", post(api::set_private))
         .route("/api/probe", get(api::probe))
         .route("/api/link", get(api::link))
         .route(
@@ -161,6 +162,26 @@ where
                 .await;
             if let Err(e) = result {
                 crate::log_error!("server: {e}");
+            }
+        }));
+    }
+
+    // The action journal keeps three years: clean it at start and once a day.
+    {
+        let state = state.clone();
+        let mut stop_rx = stop_rx.clone();
+        tasks.push(tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(24 * 3600));
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = stop_rx.wait_for(|stopped| *stopped) => break,
+                }
+                match db::prune_log(&state.db()) {
+                    Ok(0) => {}
+                    Ok(removed) => crate::log_info!("journal: {removed} entries older than {} days removed", db::LOG_KEEP_DAYS),
+                    Err(e) => crate::log_error!("journal clean-up: {e}"),
+                }
             }
         }));
     }

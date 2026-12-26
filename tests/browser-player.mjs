@@ -44,6 +44,8 @@ async function pageSocket() {
   throw new Error('Chrome did not start');
 }
 
+// Texts of the interface, read from the page: the check works in any language.
+let T;
 let failed = 0;
 const check = (name, ok, detail = '') => {
   if (!ok) failed++;
@@ -94,6 +96,7 @@ try {
     await send('Network.clearBrowserCookies');
     await send('Page.navigate', { url: base + '/' });
     await waitFor(`!!document.querySelector('.pin-input')`, 'the sign-in page');
+  T = T || await evaluate('S');
     await evaluate(`(() => { localStorage.clear(); const i = document.querySelector('.pin-input'); i.value = ${JSON.stringify(pin)}; i.form.requestSubmit(); })()`);
     await waitFor(`!!document.querySelector('.user-btn')`, 'sign-in');
     await evaluate(`location.hash = ${hash}`);
@@ -147,7 +150,7 @@ try {
   await evaluate(`document.querySelector('.player-play').click()`);
   await sleep(3500);
   s = await evaluate(playerState);
-  check('plays: time moves, button says pause, row is marked', s.seek >= 2 && s.button === 'Пауза' && !!s.row && !s.note, JSON.stringify(s));
+  check('plays: time moves, button says pause, row is marked', s.seek >= 2 && s.button === T.player_pause && !!s.row && !s.note, JSON.stringify(s));
   const firstRow = s.row;
   await shot('player-playing.png');
 
@@ -156,7 +159,7 @@ try {
   const advanced = await waitFor(`/^2 /.test(document.querySelector('.player-count').textContent)`, 'the second file', 10000);
   await sleep(3000);
   s = await evaluate(playerState);
-  check('goes on to the next file by itself and keeps playing', advanced && s.button === 'Пауза' && s.seek >= 2 && s.row !== firstRow, JSON.stringify(s));
+  check('goes on to the next file by itself and keeps playing', advanced && s.button === T.player_pause && s.seek >= 2 && s.row !== firstRow, JSON.stringify(s));
 
   // seek inside the second file, pause, remember where
   await evaluate(`(() => { const r = document.querySelector('.player-seek'); r.value = '6'; r.dispatchEvent(new Event('input', { bubbles: true })); r.dispatchEvent(new Event('change', { bubbles: true })); })()`);
@@ -164,7 +167,7 @@ try {
   await evaluate(`document.querySelector('.player-play').click()`);
   await sleep(800);
   const left = await evaluate(playerState);
-  check('pause', left.button === 'Слушать', JSON.stringify(left));
+  check('pause', left.button === T.player_play, JSON.stringify(left));
 
   // same person, page reloaded
   await send('Page.reload');
@@ -182,7 +185,7 @@ try {
   await evaluate(`document.querySelector('.player-play').click()`);
   await sleep(2500);
   s = await evaluate(playerState);
-  check('continues from that second', s.seek >= left.seek + 1 && s.button === 'Пауза', JSON.stringify(s));
+  check('continues from that second', s.seek >= left.seek + 1 && s.button === T.player_pause, JSON.stringify(s));
   await evaluate(`document.querySelector('.player-play').click()`);
   await sleep(600);
 
@@ -195,7 +198,7 @@ try {
   // phone width
   await send('Emulation.setDeviceMetricsOverride', { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
   await sleep(500);
-  await evaluate(`document.querySelector('.list-head .check').click()`);
+  await evaluate(`(() => { const box = document.querySelector('.list-head .check'); if (box) box.click(); })()`);
   await sleep(200);
   await shot('phone.png');
   socket.close();

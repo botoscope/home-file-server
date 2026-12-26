@@ -28,24 +28,25 @@ const FIREWALL_RULE_MDNS: &str = "FServer mDNS";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 // Texts printed to the console. The web interface keeps its own texts in
-// web/strings.js; these are the only ones on the Rust side.
-const TEXT_SERVICE_DESCRIPTION: &str =
-    "Домашний файловый сервер: доступ к файлам из браузера в домашней сети.";
-const TEXT_INSTALLED: &str = "Служба установлена и запущена. Она будет стартовать вместе с Windows.";
-const TEXT_UNINSTALLED: &str = "Служба и правила брандмауэра удалены. Файлы и база данных не тронуты.";
-const TEXT_NEED_ADMIN: &str = "Нужны права администратора: подтвердите запрос Windows.";
-const TEXT_ELEVATION_REFUSED: &str = "Права администратора не получены, ничего не изменено.";
-const TEXT_FAILED: &str = "Не получилось. Подробности в файле";
-const TEXT_LAST_LOG: &str = "Последние строки журнала:";
-pub const TEXT_HELP: &str = "\
-fserver: домашний файловый сервер
+// web/strings.<language>.js; these are the only ones on the Rust side.
 
-  fserver install     зарегистрировать службу Windows (автозапуск) и правило брандмауэра
-  fserver uninstall   удалить службу и правило брандмауэра
-  fserver run         запустить в этом окне для отладки (остановка: Ctrl+C)";
+const TEXT_SERVICE_DESCRIPTION: &str = "Home file server: access to files from a browser in the home network.";
+const TEXT_INSTALLED: &str = "The service is installed and running. It will start together with Windows.";
+const TEXT_UNINSTALLED: &str =
+    "The service and the firewall rules are removed. The files and the database are untouched.";
+const TEXT_NEED_ADMIN: &str = "Administrator rights are needed: confirm the Windows prompt.";
+const TEXT_ELEVATION_REFUSED: &str = "Administrator rights were not given, nothing was changed.";
+const TEXT_FAILED: &str = "It did not work. Details are in the file";
+const TEXT_LAST_LOG: &str = "Last lines of the log:";
+pub const TEXT_HELP: &str = "\
+fserver: home file server
+
+  fserver install     register the Windows service (autostart) and the firewall rules
+  fserver uninstall   remove the service and the firewall rules
+  fserver run         run in this window for debugging (Ctrl+C stops it)";
 
 pub fn text_running(port_suffix: &str) -> String {
-    format!("Сервер работает: http://localhost{port_suffix}  (остановка: Ctrl+C)")
+    format!("The server is running: http://localhost{port_suffix}  (Ctrl+C stops it)")
 }
 
 // ------------------------------------------------------- service runtime

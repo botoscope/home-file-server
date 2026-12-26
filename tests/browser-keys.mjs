@@ -43,6 +43,8 @@ async function pageSocket() {
   throw new Error('Chrome did not start');
 }
 
+// Texts of the interface, read from the page: the check works in any language.
+let T;
 let failed = 0;
 const check = (name, ok, detail = '') => {
   if (!ok) failed++;
@@ -97,7 +99,7 @@ try {
     b.click();
     return true;
   })()`);
-  const keysSection = `[...document.querySelectorAll('section.card')].find((s) => s.querySelector('h2') && s.querySelector('h2').textContent === 'Ключи для Claude Code')`;
+  const keysSection = `[...document.querySelectorAll('section.card')].find((s) => s.querySelector('h2') && s.querySelector('h2').textContent === S.keys_title)`;
   const keyRows = `(() => { const s = ${keysSection}; return s ? [...s.querySelectorAll('.user-row')].map((r) => r.textContent) : null; })()`;
   const openSettings = async () => {
     await evaluate(`location.hash = '#~settings'`);
@@ -113,16 +115,17 @@ try {
   // ---- sign in as the administrator
   await send('Page.navigate', { url: base + '/' });
   await waitFor(`!!document.querySelector('.pin-input')`, 'the sign-in page');
+  T = T || await evaluate('S');
   await evaluate(`(() => { const i = document.querySelector('.pin-input'); i.value = ${JSON.stringify(adminPassword)}; i.form.requestSubmit(); })()`);
   await waitFor(`!!document.querySelector('.user-btn')`, 'sign-in');
 
   // ---- make a key
   await openSettings();
-  check('the section says there are no keys yet', (await evaluate(`(${keysSection}).textContent`)).includes('Ключей пока нет'));
+  check('the section says there are no keys yet', (await evaluate(`(${keysSection}).textContent`)).includes(T.keys_none));
   await evaluate(`(${keysSection}).querySelector('.section-head button').click()`);
   await waitFor(`!!document.querySelector('.modal select')`, 'the new key dialog');
   check('the name is prefilled with Claude Code', (await evaluate(`document.querySelector('.modal input.input').value`)) === 'Claude Code');
-  check('rights offer both choices', (await evaluate(`[...document.querySelectorAll('.modal select option')].map((o) => o.textContent).join('|')`)) === 'Чтение и создание|Только чтение');
+  check('rights offer both choices', (await evaluate(`[...document.querySelectorAll('.modal select option')].map((o) => o.textContent).join('|')`)) === T.keys_rights_rw + '|' + T.rights_ro);
   await shot('key-new.png');
   await evaluate(`document.querySelector('form.modal').requestSubmit()`);
   await waitFor(`!!document.querySelector('.key-value')`, 'the key');
@@ -133,17 +136,17 @@ try {
   await shot('key-made.png');
   await evaluate(`(() => { const i = document.querySelector('.key-value'); i.value = i.dataset.real; })()`);
 
-  await clickButton('.modal', 'Скачать файл с ключом');
+  await clickButton('.modal', T.keys_save_file);
   const keyFile = join(downloads, 'home-server-key.txt');
   for (let i = 0; i < 40 && !existsSync(keyFile); i++) await sleep(150);
   check('the key file is downloaded', existsSync(keyFile));
   if (existsSync(keyFile)) {
     check('the file is the header line for curl', readFileSync(keyFile, 'utf8') === `Authorization: Bearer ${key}\n`);
   }
-  await clickButton('.modal', 'Закрыть');
+  await clickButton('.modal', T.close);
   await sleep(400);
   let rows = await evaluate(keyRows);
-  check('the key is listed with its rights', rows.length === 1 && rows[0].includes('Claude Code') && rows[0].includes('Чтение и создание') && rows[0].includes('ещё не использовался'), JSON.stringify(rows));
+  check('the key is listed with its rights', rows.length === 1 && rows[0].includes('Claude Code') && rows[0].includes(T.keys_rights_rw) && rows[0].includes(T.keys_never_used), JSON.stringify(rows));
   check('the list never shows the key', !(await evaluate(`document.body.textContent`)).includes(key));
 
   // ---- the program uses the key (outside the browser)
@@ -161,41 +164,41 @@ try {
   await shot('list-mark.png');
   await evaluate(`document.querySelector('.list .row[data-name] .icon-btn').click()`);
   await sleep(300);
-  const opened = await evaluate(`(() => { const item = [...document.querySelectorAll('button, [role=menuitem]')].find((b) => b.textContent.trim() === 'Свойства'); if (!item) return false; item.click(); return true; })()`);
+  const opened = await evaluate(`(() => { const item = [...document.querySelectorAll('button, [role=menuitem]')].find((b) => b.textContent.trim() === S.act_props); if (!item) return false; item.click(); return true; })()`);
   await waitFor(`!!document.querySelector('.modal')`, 'the properties');
-  check('properties say who and through what', opened && (await evaluate(`document.querySelector('.modal') ? document.querySelector('.modal').textContent : ''`)).includes('Администратор через Claude Code'));
+  check('properties say who and through what', opened && (await evaluate(`document.querySelector('.modal') ? document.querySelector('.modal').textContent : ''`)).includes(T.admin_name + ' ' + T.via_only.replace('{name}', 'Claude Code')));
   await shot('props-mark.png');
-  await clickButton('.modal', 'Закрыть');
+  await clickButton('.modal', T.close);
   await evaluate(`location.hash = '#~log'`);
   await waitFor(`document.querySelectorAll('.log-row').length > 1`, 'the journal');
   const journal = await evaluate(`[...document.querySelectorAll('.log-row')].map((r) => r.textContent).join('\\n')`);
-  check('journal: upload through the program', /Администратор через Claude Code\s*Загрузил/.test(journal), journal.slice(0, 300));
-  check('journal: the key was made', journal.includes('Создал ключ'));
+  check('journal: upload through the program', journal.replace(/\s+/g, '').includes((T.admin_name + T.via_only.replace('{name}', 'Claude Code') + T.log_actions.upload).replace(/\s+/g, '')), journal.slice(0, 300));
+  check('journal: the key was made', journal.includes(T.log_actions.agent_add));
   await shot('journal-mark.png');
 
   // ---- a second, read-only key and the end of the first
   await openSettings();
   rows = await evaluate(keyRows);
-  check('the list shows the key was used', rows.length === 1 && rows[0].includes('использован ') && !rows[0].includes('ещё не'), JSON.stringify(rows));
+  check('the list shows the key was used', rows.length === 1 && rows[0].includes(T.keys_used.split('{when}')[0]) && !rows[0].includes(T.keys_never_used), JSON.stringify(rows));
   await evaluate(`(${keysSection}).querySelector('.section-head button').click()`);
   await waitFor(`!!document.querySelector('.modal select')`, 'the new key dialog');
-  await evaluate(`(() => { const m = document.querySelector('.modal'); m.querySelector('input.input').value = 'Ноутбук'; m.querySelector('select').value = '0'; m.requestSubmit(); })()`);
+  await evaluate(`(() => { const m = document.querySelector('.modal'); m.querySelector('input.input').value = 'Laptop'; m.querySelector('select').value = '0'; m.requestSubmit(); })()`);
   await waitFor(`!!document.querySelector('.key-value')`, 'the second key');
   const readKey = await evaluate(`document.querySelector('.key-value').value`);
-  await clickButton('.modal', 'Закрыть');
+  await clickButton('.modal', T.close);
   await sleep(400);
   const refused = await fetch(`${base}/api/agent/upload?folder=Backups&name=x.bin`, { method: 'PUT', headers: { Authorization: `Bearer ${readKey}` }, body });
   check('a read-only key cannot store', refused.status === 403);
   await evaluate(`(${keysSection}).scrollIntoView()`);
   await shot('keys-list.png');
 
-  await clickButton('section.card:last-of-type', 'Уничтожить: Claude Code');
+  await clickButton('section.card:last-of-type', T.keys_destroy + ': Claude Code');
   await waitFor(`!!document.querySelector('.modal')`, 'the question');
-  check('destroying asks first', (await evaluate(`document.querySelector('.modal').textContent`)).includes('сразу потеряет доступ'));
+  check('destroying asks first', (await evaluate(`document.querySelector('.modal').textContent`)).includes(T.keys_destroy_text.replace('{name}', 'Claude Code')));
   await evaluate(`document.querySelector('form.modal').requestSubmit()`);
   await waitFor(`(${keyRows} || []).length === 1`, 'the row to go');
   rows = await evaluate(keyRows);
-  check('only the other key is left', rows.length === 1 && rows[0].includes('Ноутбук') && rows[0].includes('Только чтение'), JSON.stringify(rows));
+  check('only the other key is left', rows.length === 1 && rows[0].includes('Laptop') && rows[0].includes(T.rights_ro), JSON.stringify(rows));
   check('the destroyed key is refused at once', (await fetch(`${base}/api/agent/whoami`, { headers: auth })).status === 401);
   check('the other key still works', (await fetch(`${base}/api/agent/whoami`, { headers: { Authorization: `Bearer ${readKey}` } })).status === 200);
 
