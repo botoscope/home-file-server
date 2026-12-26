@@ -1,0 +1,658 @@
+//! JSON API: sign-in, first-run setup, file operations, metadata and the
+//! admin pages (users, settings, journal).
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+use axum::extract::{ConnectInfo, Path as UrlPath, Query, State};
+use axum::http::header::SET_COOKIE;
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::auth::{
+    self, Principal, Who, MIN_PASSWORD_LEN, MIN_PIN_LEN, P_ALL, P_DELETE, P_META, P_MKDIR, P_MOVE,
+    P_RENAME,
+};
+use crate::db;
+use crate::error::{ApiError, ApiResult};
+use crate::files::{self, abs, clean_rel, is_protected, join_rel, name_of, valid_name};
+use crate::mdns;
+use crate::state::{Shared, MAX_FAILS};
+use crate::types;
+
+const MAX_TITLE: usize = 200;
+const MAX_DESCRIPTION: usize = 5000;
+const MAX_USER_NAME: usize = 50;
+const MAX_SECRET: usize = 128;
+
+fn ok() -> Json<Value> {
+    Json(json!({ "ok": true }))
+}
+
+fn with_cookie(body: Value, cookie: &str) -> Response {
+    let mut response = Json(body).into_response();
+    if let Ok(value) = HeaderValue::from_str(cookie) {
+        response.headers_mut().insert(SET_COOKIE, value);
+    }
+    response
+}
+
+pub async fn not_found() -> ApiError {
+    ApiError::not_found()
+}
+
+// ------------------------------------------------------- state and sign-in
+
+/// What the page needs to decide which screen to show.
+pub async fn state(
+    State(state): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let user = auth::from_headers(&state, &headers);
+    let body = json!({
+        "setup": state.setup_done(),
+        "user": user.as_ref().map(|u| u.to_json()),
+        "lock": state.lock_remaining(addr.ip().to_canonical()),
+    });
+    // Renew the cookie on every visit so the device stays signed in.
+    match user.and_then(|_| auth::cookie_token(&headers)) {
+        Some(token) => with_cookie(body, &auth::session_cookie(&token)),
+        None => Json(body).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SetupBody {
+    password: String,
+    root_dir: String,
+}
+
+/// First-run setup: super-password and storage folder.
+pub async fn setup(State(state): State<Shared>, Json(body): Json<SetupBody>) -> ApiResult<Response> {
+    if state.setup_done() {
+        return Err(ApiError::new(StatusCode::CONFLICT, "already_setup"));
+    }
+    let length = body.password.chars().count();
+    if !(MIN_PASSWORD_LEN..=MAX_SECRET).contains(&length) {
+        return Err(ApiError::bad("weak_password"));
+    }
+    let root_input = body.root_dir;
+    let root = tokio::task::spawn_blocking(move || files::prepare_root(&root_input)).await??;
+    let password = body.password;
+    let hash = tokio::task::spawn_blocking(move || auth::hash_secret(&password)).await?;
+
+    let token = auth::new_token();
+    {
+        let conn = state.db();
+        // Checked again under the lock: only the first request wins.
+        if db::get_setting(&conn, "admin_hash")?.is_some() {
+            return Err(ApiError::new(StatusCode::CONFLICT, "already_setup"));
+        }
+        db::set_setting(&conn, "admin_hash", &hash)?;
+        db::set_setting(&conn, "root_dir", &root.to_string_lossy())?;
+        db::create_session(&conn, &auth::token_hash(&token), None, true)?;
+    }
+    crate::log_info!("first-run setup done, storage folder: {}", root.display());
+    state.set_root(root);
+    state.mark_setup_done();
+    Ok(with_cookie(json!({ "ok": true }), &auth::session_cookie(&token)))
+}
+
+#[derive(Deserialize)]
+pub struct LoginBody {
+    pin: String,
+}
+
+/// Sign-in by a single field: the typed secret tells who the person is.
+pub async fn login(
+    State(state): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Json(body): Json<LoginBody>,
+) -> ApiResult<Response> {
+    if !state.setup_done() {
+        return Err(ApiError::setup_required());
+    }
+    let ip = addr.ip().to_canonical();
+    let attempt = state.begin_attempt(ip).map_err(ApiError::locked)?;
+
+    let pin = body.pin;
+    let length = pin.chars().count();
+    let who = if (MIN_PIN_LEN..=MAX_SECRET).contains(&length) {
+        let (admin_hash, users) = {
+            let conn = state.db();
+            (db::get_setting(&conn, "admin_hash")?.unwrap_or_default(), db::user_hashes(&conn)?)
+        };
+        tokio::task::spawn_blocking(move || auth::identify(&pin, &admin_hash, &users)).await?
+    } else {
+        None
+    };
+
+    let Some(who) = who else {
+        return Err(match state.attempt_failed(ip, attempt) {
+            Some(pause) => {
+                crate::log_warn!("sign-in paused for {ip} after {MAX_FAILS} wrong attempts");
+                ApiError::locked(pause)
+            }
+            None => ApiError::new(StatusCode::UNAUTHORIZED, "bad_pin").with("left", MAX_FAILS - attempt),
+        });
+    };
+    state.attempt_succeeded(ip);
+
+    let token = auth::new_token();
+    let (user_id, is_admin) = match who {
+        Who::Admin => (None, true),
+        Who::User(id) => (Some(id), false),
+    };
+    db::create_session(&state.db(), &auth::token_hash(&token), user_id, is_admin)?;
+    Ok(with_cookie(json!({ "ok": true }), &auth::session_cookie(&token)))
+}
+
+pub async fn logout(State(state): State<Shared>, headers: HeaderMap) -> ApiResult<Response> {
+    if let Some(user) = auth::from_headers(&state, &headers) {
+        db::delete_session(&state.db(), user.session_id)?;
+    }
+    Ok(with_cookie(json!({ "ok": true }), &auth::clear_cookie()))
+}
+
+// --------------------------------------------------------- file operations
+
+#[derive(Deserialize)]
+pub struct PathQuery {
+    #[serde(default)]
+    path: String,
+}
+
+pub async fn list(
+    State(state): State<Shared>,
+    _user: Principal,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<Json<Value>> {
+    let rel = clean_rel(&query.path)?;
+    let root = state.root()?;
+    let task_state = state.clone();
+    let listing = tokio::task::spawn_blocking(move || files::list_dir(&task_state, &root, &rel)).await??;
+    Ok(Json(listing))
+}
+
+#[derive(Deserialize)]
+pub struct MkdirBody {
+    #[serde(default)]
+    dir: String,
+    name: String,
+}
+
+pub async fn mkdir(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<MkdirBody>,
+) -> ApiResult<Json<Value>> {
+    user.require(P_MKDIR)?;
+    let dir = clean_rel(&body.dir)?;
+    let name = body.name.trim();
+    if !valid_name(name) {
+        return Err(ApiError::bad("bad_name"));
+    }
+    let root = state.root()?;
+    let rel = join_rel(&dir, name);
+    let target = abs(&root, &rel);
+    if target.exists() {
+        return Err(ApiError::exists());
+    }
+    tokio::fs::create_dir(&target).await?;
+    let conn = state.db();
+    // A row left by an older item with the same path must not leak in.
+    db::delete_meta(&conn, &rel)?;
+    db::add_log(&conn, user.actor(), "mkdir", &rel, "");
+    Ok(Json(json!({ "name": name })))
+}
+
+#[derive(Deserialize)]
+pub struct RenameBody {
+    path: String,
+    name: String,
+}
+
+pub async fn rename(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<RenameBody>,
+) -> ApiResult<Json<Value>> {
+    user.require(P_RENAME)?;
+    let old = clean_rel(&body.path)?;
+    let new_name = body.name.trim();
+    if old.is_empty() || !valid_name(new_name) {
+        return Err(ApiError::bad("bad_name"));
+    }
+    if is_protected(&old) {
+        return Err(ApiError::protected());
+    }
+    let new = join_rel(db::parent_of(&old), new_name);
+    if new == old {
+        return Ok(ok());
+    }
+    let root = state.root()?;
+    let source = abs(&root, &old);
+    let target = abs(&root, &new);
+    if !source.exists() {
+        return Err(ApiError::not_found());
+    }
+    // A change of letter case only points at the same item on Windows.
+    let same_item = name_of(&old).to_lowercase() == new_name.to_lowercase();
+    if !same_item && target.exists() {
+        return Err(ApiError::exists());
+    }
+    tokio::fs::rename(&source, &target).await?;
+    let conn = state.db();
+    db::rename_meta(&conn, &old, &new)?;
+    db::add_log(&conn, user.actor(), "rename", &old, new_name);
+    Ok(ok())
+}
+
+#[derive(Deserialize)]
+pub struct MoveBody {
+    paths: Vec<String>,
+    #[serde(default)]
+    dest: String,
+}
+
+fn item_error(path: &str, error: ApiError) -> Value {
+    json!({ "path": path, "error": error.code })
+}
+
+pub async fn move_items(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<MoveBody>,
+) -> ApiResult<Json<Value>> {
+    user.require(P_MOVE)?;
+    let dest = clean_rel(&body.dest)?;
+    let root = state.root()?;
+    if !abs(&root, &dest).is_dir() {
+        return Err(ApiError::not_found());
+    }
+    let mut moved = 0;
+    let mut errors = Vec::new();
+    for raw in &body.paths {
+        match move_one(&state, &user, &root, raw, &dest).await {
+            Ok(()) => moved += 1,
+            Err(e) => errors.push(item_error(raw, e)),
+        }
+    }
+    Ok(Json(json!({ "done": moved, "errors": errors })))
+}
+
+async fn move_one(state: &Shared, user: &Principal, root: &Path, raw: &str, dest: &str) -> ApiResult<()> {
+    let old = clean_rel(raw)?;
+    if old.is_empty() {
+        return Err(ApiError::bad("bad_path"));
+    }
+    if is_protected(&old) {
+        return Err(ApiError::protected());
+    }
+    if db::parent_of(&old) == dest {
+        return Err(ApiError::bad("same_place"));
+    }
+    // A folder cannot be moved into itself or into its own subfolder.
+    let lower_old = old.to_lowercase();
+    let lower_dest = dest.to_lowercase();
+    if lower_dest == lower_old || lower_dest.starts_with(&format!("{lower_old}/")) {
+        return Err(ApiError::bad("into_itself"));
+    }
+    let new = join_rel(dest, name_of(&old));
+    let source = abs(root, &old);
+    let target = abs(root, &new);
+    if !source.exists() {
+        return Err(ApiError::not_found());
+    }
+    if target.exists() {
+        return Err(ApiError::exists());
+    }
+    tokio::fs::rename(&source, &target).await?;
+    let conn = state.db();
+    db::rename_meta(&conn, &old, &new)?;
+    db::add_log(&conn, user.actor(), "move", &old, &new);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct DeleteBody {
+    paths: Vec<String>,
+}
+
+pub async fn delete_items(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<DeleteBody>,
+) -> ApiResult<Json<Value>> {
+    user.require(P_DELETE)?;
+    let root = state.root()?;
+    let mut deleted = 0;
+    let mut errors = Vec::new();
+    for raw in &body.paths {
+        match delete_one(&state, &user, &root, raw).await {
+            Ok(()) => deleted += 1,
+            Err(e) => errors.push(item_error(raw, e)),
+        }
+    }
+    Ok(Json(json!({ "done": deleted, "errors": errors })))
+}
+
+async fn delete_one(state: &Shared, user: &Principal, root: &Path, raw: &str) -> ApiResult<()> {
+    let rel = clean_rel(raw)?;
+    if rel.is_empty() {
+        return Err(ApiError::bad("bad_path"));
+    }
+    if is_protected(&rel) {
+        return Err(ApiError::protected());
+    }
+    let target = abs(root, &rel);
+    let is_dir = tokio::task::spawn_blocking(move || -> std::io::Result<bool> {
+        let md = std::fs::symlink_metadata(&target)?;
+        if md.is_dir() {
+            std::fs::remove_dir_all(&target)?;
+        } else {
+            std::fs::remove_file(&target)?;
+        }
+        Ok(md.is_dir())
+    })
+    .await??;
+    let conn = state.db();
+    db::delete_meta(&conn, &rel)?;
+    db::add_log(&conn, user.actor(), "delete", &rel, if is_dir { "dir" } else { "" });
+    Ok(())
+}
+
+// ---------------------------------------------------------------- metadata
+
+#[derive(Deserialize)]
+pub struct MetaBody {
+    path: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    desc: String,
+}
+
+pub async fn set_meta(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<MetaBody>,
+) -> ApiResult<Json<Value>> {
+    user.require(P_META)?;
+    let rel = clean_rel(&body.path)?;
+    if rel.is_empty() {
+        return Err(ApiError::bad("bad_path"));
+    }
+    let title = body.title.trim();
+    let description = body.desc.trim();
+    if title.chars().count() > MAX_TITLE || description.chars().count() > MAX_DESCRIPTION {
+        return Err(ApiError::bad("too_long"));
+    }
+    let root = state.root()?;
+    if !abs(&root, &rel).exists() {
+        return Err(ApiError::not_found());
+    }
+    db::set_meta_text(&state.db(), &rel, title, description)?;
+    Ok(ok())
+}
+
+/// Looks into the beginning of a file to say what it really is.
+/// Used by the "i" button of files with an unknown type.
+pub async fn probe(
+    State(state): State<Shared>,
+    _user: Principal,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<Json<Value>> {
+    let rel = clean_rel(&query.path)?;
+    if rel.is_empty() {
+        return Err(ApiError::not_found());
+    }
+    let root = state.root()?;
+    let mut file = tokio::fs::File::open(abs(&root, &rel)).await?;
+    let md = file.metadata().await?;
+    if md.is_dir() {
+        return Err(ApiError::not_found());
+    }
+    let mut sample = vec![0u8; 8192];
+    let read = files::read_up_to(&mut file, &mut sample).await?;
+    let found = types::sniff(&sample[..read]);
+    Ok(Json(json!({
+        "ext": types::ext_of(name_of(&rel)),
+        "size": md.len(),
+        "mime": found.as_ref().map(|s| s.mime).unwrap_or(types::OCTET_STREAM),
+        "sniff": found.as_ref().map(|s| s.code),
+        "sniff_ext": found.as_ref().map(|s| s.ext).filter(|e| !e.is_empty()),
+    })))
+}
+
+/// Direct link to a file for an external player: works without the cookie.
+pub async fn link(
+    State(state): State<Shared>,
+    user: Principal,
+    Query(query): Query<PathQuery>,
+) -> ApiResult<Json<Value>> {
+    let rel = clean_rel(&query.path)?;
+    let root = state.root()?;
+    if rel.is_empty() || !abs(&root, &rel).is_file() {
+        return Err(ApiError::not_found());
+    }
+    let encoded: Vec<String> = rel
+        .split('/')
+        .map(|part| utf8_percent_encode(part, NON_ALPHANUMERIC).to_string())
+        .collect();
+    let signature = auth::link_signature(&state, user.session_id, &rel);
+    Ok(Json(json!({
+        "url": format!("/f/{}?u={}&k={}", encoded.join("/"), user.session_id, signature),
+    })))
+}
+
+// ------------------------------------------------------------ admin: users
+
+fn clean_user_name(raw: &str) -> ApiResult<String> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > MAX_USER_NAME || name.starts_with('@') {
+        return Err(ApiError::bad("bad_user_name"));
+    }
+    Ok(name.to_string())
+}
+
+fn check_pin(pin: &str) -> ApiResult<()> {
+    if (MIN_PIN_LEN..=MAX_SECRET).contains(&pin.chars().count()) {
+        Ok(())
+    } else {
+        Err(ApiError::bad("pin_short"))
+    }
+}
+
+/// A PIN must point at exactly one person, so it cannot repeat another
+/// user's PIN or the super-password.
+async fn pin_is_free(state: &Shared, pin: &str, except_user: Option<i64>) -> ApiResult<bool> {
+    let (admin_hash, mut users) = {
+        let conn = state.db();
+        (db::get_setting(&conn, "admin_hash")?.unwrap_or_default(), db::user_hashes(&conn)?)
+    };
+    users.retain(|(id, _)| Some(*id) != except_user);
+    let pin = pin.to_string();
+    let taken = tokio::task::spawn_blocking(move || auth::identify(&pin, &admin_hash, &users)).await?;
+    Ok(taken.is_none())
+}
+
+fn name_is_free(state: &Shared, name: &str, except_user: Option<i64>) -> ApiResult<bool> {
+    let lower = name.to_lowercase();
+    let users = db::list_users(&state.db())?;
+    Ok(!users.iter().any(|u| Some(u.id) != except_user && u.name.to_lowercase() == lower))
+}
+
+pub async fn users_list(State(state): State<Shared>, user: Principal) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let users: Vec<Value> = db::list_users(&state.db())?
+        .into_iter()
+        .map(|u| json!({ "id": u.id, "name": u.name, "perms": u.perms, "created_at": u.created_at }))
+        .collect();
+    Ok(Json(json!({ "users": users })))
+}
+
+#[derive(Deserialize)]
+pub struct UserBody {
+    name: Option<String>,
+    pin: Option<String>,
+    perms: Option<u32>,
+}
+
+pub async fn user_create(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<UserBody>,
+) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let name = clean_user_name(body.name.as_deref().unwrap_or(""))?;
+    let pin = body.pin.unwrap_or_default();
+    check_pin(&pin)?;
+    if !name_is_free(&state, &name, None)? {
+        return Err(ApiError::bad("user_name_taken"));
+    }
+    if !pin_is_free(&state, &pin, None).await? {
+        return Err(ApiError::bad("pin_taken"));
+    }
+    let hash = tokio::task::spawn_blocking(move || auth::hash_secret(&pin)).await?;
+    let id = db::insert_user(&state.db(), &name, &hash, body.perms.unwrap_or(0) & P_ALL)?;
+    crate::log_info!("user created: {name}");
+    Ok(Json(json!({ "id": id })))
+}
+
+pub async fn user_update(
+    State(state): State<Shared>,
+    user: Principal,
+    UrlPath(id): UrlPath<i64>,
+    Json(body): Json<UserBody>,
+) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    if !db::user_exists(&state.db(), id)? {
+        return Err(ApiError::not_found());
+    }
+    let name = match body.name.as_deref() {
+        Some(raw) => {
+            let name = clean_user_name(raw)?;
+            if !name_is_free(&state, &name, Some(id))? {
+                return Err(ApiError::bad("user_name_taken"));
+            }
+            Some(name)
+        }
+        None => None,
+    };
+    let hash = match body.pin.filter(|p| !p.is_empty()) {
+        Some(pin) => {
+            check_pin(&pin)?;
+            if !pin_is_free(&state, &pin, Some(id)).await? {
+                return Err(ApiError::bad("pin_taken"));
+            }
+            Some(tokio::task::spawn_blocking(move || auth::hash_secret(&pin)).await?)
+        }
+        None => None,
+    };
+    db::update_user(&state.db(), id, name.as_deref(), hash.as_deref(), body.perms.map(|p| p & P_ALL))?;
+    Ok(ok())
+}
+
+pub async fn user_delete(
+    State(state): State<Shared>,
+    user: Principal,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    db::delete_user(&state.db(), id)?;
+    Ok(ok())
+}
+
+// --------------------------------------------------------- admin: settings
+
+fn local_addresses() -> Vec<String> {
+    let mut list: Vec<String> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| !i.is_loopback())
+        .filter_map(|i| match i.ip() {
+            std::net::IpAddr::V4(v4) if !v4.is_link_local() => Some(v4.to_string()),
+            _ => None,
+        })
+        .collect();
+    list.sort();
+    list.dedup();
+    list
+}
+
+pub async fn settings_get(State(state): State<Shared>, user: Principal) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    let conn = state.db();
+    Ok(Json(json!({
+        "root_dir": db::get_setting(&conn, "root_dir")?.unwrap_or_default(),
+        "mdns_name": db::get_setting(&conn, "mdns_name")?.unwrap_or_else(|| mdns::DEFAULT_NAME.to_string()),
+        "port": state.port.load(Ordering::Relaxed),
+        "addresses": local_addresses(),
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct SettingsBody {
+    root_dir: Option<String>,
+    mdns_name: Option<String>,
+}
+
+pub async fn settings_set(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<SettingsBody>,
+) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    if let Some(input) = body.root_dir {
+        let root = tokio::task::spawn_blocking(move || files::prepare_root(&input)).await??;
+        db::set_setting(&state.db(), "root_dir", &root.to_string_lossy())?;
+        crate::log_info!("storage folder changed to {}", root.display());
+        state.set_root(root);
+    }
+    if let Some(raw) = body.mdns_name {
+        let name = raw.trim().to_lowercase();
+        if !mdns::valid_name(&name) {
+            return Err(ApiError::bad("bad_hostname"));
+        }
+        db::set_setting(&state.db(), "mdns_name", &name)?;
+        state.mdns.lock().unwrap_or_else(|e| e.into_inner()).rename(&name);
+    }
+    Ok(ok())
+}
+
+// ---------------------------------------------------------- admin: journal
+
+#[derive(Deserialize)]
+pub struct LogQuery {
+    #[serde(default)]
+    before: i64,
+}
+
+pub async fn log_list(
+    State(state): State<Shared>,
+    user: Principal,
+    Query(query): Query<LogQuery>,
+) -> ApiResult<Json<Value>> {
+    user.require_admin()?;
+    const PAGE: usize = 100;
+    let mut rows = db::list_log(&state.db(), query.before, PAGE as i64 + 1)?;
+    let more = rows.len() > PAGE;
+    rows.truncate(PAGE);
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.id, "ts": r.ts, "actor": r.actor,
+                "action": r.action, "path": r.path, "detail": r.detail,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "items": items, "more": more })))
+}

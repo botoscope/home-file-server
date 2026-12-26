@@ -1,0 +1,8 @@
+/target
+/dist
+/_test
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.log.old
