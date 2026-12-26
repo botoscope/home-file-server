@@ -17,6 +17,15 @@ network (`http://f.local`). It is not meant to be exposed to the internet.
   and speed. Files are written to disk as a stream, so size does not matter.
 - Photos open on the page, video plays with seeking (HTTP Range), text and PDF
   open in a new tab. A video has a direct link for an external player.
+- A folder that holds audio files (one or two other files do not matter) gets
+  a player above the list: play, seek bar with time, previous and next, and it
+  goes on to the next file by itself. The file and the second where a person
+  stopped are kept on the server per person, so listening continues from the
+  same place on any device.
+- Select all with the checkbox in the list header, a range with Shift + click.
+- A broken upload says why: the server refused the file (with the reason),
+  the browser could not read it, or the connection was lost. The server log
+  has a line for every upload that did not finish.
 - Title and description for files and folders, kept across rename and move.
 - Action journal for the admin (upload, delete, rename, move, new folder).
 - Announces itself over mDNS as `f.local` (the name is a setting).
@@ -84,6 +93,8 @@ Tests:
   not yet configured server (needs `bash`, `curl`, `node`).
 - `tests/browser-upload.mjs`: uploads real files of any size through the page
   in headless Chrome and takes screenshots of the progress panel.
+- `tests/browser-player.mjs`: the audio player, the listening place per person
+  and the selection tools in headless Chrome (sound muted).
 - `tests/service-check.ps1`: service checks that need administrator rights
   (configuration, restart, restart after a crash).
 
