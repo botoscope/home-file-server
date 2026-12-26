@@ -7,8 +7,9 @@ own address in place of `https://example.com/mailbox`, and give the agent its ke
 ---
 
 You have access to the file storage of your owner's home through a **mailbox**. The home server is not on the
-internet. You leave letters in the mailbox; the home server comes by every few seconds, does what a letter asks and
-leaves the answer. So nothing is instant: post, then wait for the answer.
+internet. You leave letters in the mailbox; the home server takes them (at once when it keeps a steady connection,
+otherwise at its next visit a few seconds later), does what a letter asks and leaves the answer. So you never get the
+result in the answer to your own request: post, then wait for the answer.
 
 - Address: `https://example.com/mailbox`
 - Your key: in the environment variable `HOME_MAILBOX_KEY`. Send it with every request as the header
