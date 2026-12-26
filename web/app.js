@@ -721,7 +721,7 @@
     const row = h('div', { class: 'row' + (st.sel.has(entry.name) ? ' selected' : ''), role: 'listitem' });
 
     const check = h('span', { class: 'c-check' });
-    if (!fixed && (can(P.MOVE) || can(P.DELETE) || !entry.dir)) {
+    if (!fixed && (can(P.MOVE) || can(P.DELETE))) {
       const box = h('input', { class: 'check', type: 'checkbox', 'aria-label': S.select_item + ': ' + entry.name });
       box.checked = st.sel.has(entry.name);
       box.addEventListener('change', function () {
@@ -1399,7 +1399,7 @@
   function renderLog() {
     const main = mainEl('page');
     main.appendChild(pageHead(S.log_title));
-    const table = h('div', { class: 'log card' });
+    const table = h('div', { class: 'log card', hidden: true });
     table.appendChild(h('div', { class: 'log-row log-head' },
       h('span', { text: S.log_when }), h('span', { text: S.log_who }),
       h('span', { text: S.log_what }), h('span', { text: S.log_object })));
@@ -1430,6 +1430,7 @@
       }
       if (st.view !== 'log') return;
       status.hidden = true;
+      if (data.items.length) table.hidden = false;
       if (!data.items.length && !before) {
         status.hidden = false;
         status.textContent = S.log_empty;
