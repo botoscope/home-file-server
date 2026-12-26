@@ -8,6 +8,7 @@
   const ADMIN_ACTOR = '@admin';
   const PROTECTED_DIR = 'default';
   const PARALLEL_UPLOADS = 2;
+  const REFRESH_MS = 10000;
 
   const $app = document.getElementById('app');
 
@@ -619,6 +620,33 @@
     st.sel.forEach(function (name) { if (!names.has(name)) st.sel.delete(name); });
     renderFiles();
   }
+
+  // Files put into the folder with Explorer show up without a manual reload:
+  // the open folder is re-read quietly while the page is visible, and drawn
+  // again only when something has changed.
+  async function quietRefresh() {
+    if (!st.user || st.view !== 'files' || !st.listing || document.hidden || overlays.length) return;
+    const path = st.path;
+    let data;
+    try {
+      data = await api('GET', '/api/list?path=' + encodeURIComponent(path));
+    } catch (e) {
+      if (e.code === 'not_found' && st.view === 'files' && path === st.path && !overlays.length) loadFiles();
+      return;
+    }
+    if (!st.user || st.view !== 'files' || path !== st.path || overlays.length) return;
+    sortEntries(data.entries, path);
+    if (JSON.stringify(data) === JSON.stringify(st.listing)) return;
+    st.listing = data;
+    const names = new Set(data.entries.map(function (e) { return e.name; }));
+    st.sel.forEach(function (name) { if (!names.has(name)) st.sel.delete(name); });
+    renderFiles();
+  }
+
+  setInterval(quietRefresh, REFRESH_MS);
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) quietRefresh();
+  });
 
   let barHost = null;
   let fileInput = null;
