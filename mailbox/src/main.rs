@@ -12,6 +12,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -128,6 +129,25 @@ struct App {
     dir: PathBuf,
     cfg: Config,
     inner: Mutex<Inner>,
+    /// Requests of the home server that hang right now, waiting for a letter.
+    home_waiting: AtomicUsize,
+}
+
+/// Counts one hanging request of the home server for as long as it lives,
+/// also when the connection breaks and the request is dropped half-way.
+struct Waiting<'a>(&'a AtomicUsize);
+
+impl<'a> Waiting<'a> {
+    fn new(counter: &'a AtomicUsize) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Waiting(counter)
+    }
+}
+
+impl Drop for Waiting<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 type Shared = Arc<App>;
@@ -620,17 +640,19 @@ async fn no_such_address() -> Fail {
 async fn status(State(app): State<Shared>, headers: HeaderMap) -> Answer {
     need(&app, &headers, Role::Agent).await?;
     let used = app.used_bytes();
+    let waiting = app.home_waiting.load(Ordering::Relaxed) > 0;
     let inner = app.inner();
     let quiet = now() - inner.home_seen;
-    // The home server counts as present while it keeps its own pace, with
-    // room for a slow request.
-    let online = inner.home_seen > 0 && quiet <= (inner.home_every * 3).max(30) as i64;
+    // The home server counts as present while one of its requests hangs
+    // here, or while it keeps its own pace, with room for a slow request.
+    let online = waiting || (inner.home_seen > 0 && quiet <= (inner.home_every * 3).max(30) as i64);
     ok(json!({
         "service": "fserver-mailbox",
         "version": VERSION,
         "protocol": PROTOCOL_VERSION,
         "time": iso(now()),
         "home_online": online,
+        "home_instant": waiting,
         "home_last_seen": (inner.home_seen > 0).then(|| iso(inner.home_seen)),
         "home_comes_every_seconds": (inner.home_seen > 0).then_some(inner.home_every),
         "home_version": (!inner.home_version.is_empty()).then(|| inner.home_version.clone()),
@@ -803,17 +825,40 @@ async fn home_hello(State(app): State<Shared>, headers: HeaderMap, body: Body) -
     if !back.is_empty() {
         log(&format!("the home server is back: {} letters returned to the queue", back.len()));
     }
-    ok(json!({ "ok": true, "protocol": PROTOCOL_VERSION, "version": VERSION, "max_file_bytes": app.max_file_bytes() }))
+    ok(json!({
+        "ok": true,
+        "protocol": PROTOCOL_VERSION,
+        "version": VERSION,
+        "max_file_bytes": app.max_file_bytes(),
+        "wait_max": MAX_WAIT_SECS,
+    }))
 }
 
 #[derive(Deserialize)]
 struct NextQuery {
     every: Option<u64>,
+    /// Seconds the request may hang until a letter comes.
+    wait: Option<u64>,
 }
 
 /// `GET /v1/home/next`: hands over the waiting letters, oldest first.
+/// With `wait` the request hangs until there is a letter, so a home server
+/// with a steady connection gets it at once instead of at its next visit.
 async fn home_next(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<NextQuery>) -> Answer {
     need(&app, &headers, Role::Home).await?;
+    let wait = query.wait.unwrap_or(0).min(MAX_WAIT_SECS);
+    if wait > 0 {
+        let _hanging = Waiting::new(&app.home_waiting);
+        let until = tokio::time::Instant::now() + Duration::from_secs(wait);
+        seen(&mut app.inner(), query.every);
+        loop {
+            let has_letter = app.inner().letters.iter().any(|l| l.status == Status::Queued);
+            if has_letter || tokio::time::Instant::now() >= until {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     let mut taken = Vec::new();
     {
         let mut inner = app.inner();
@@ -1135,6 +1180,7 @@ async fn run(args: &[String]) -> Result<(), String> {
         dir,
         cfg,
         inner: Mutex::new(Inner { letters, home_seen: 0, home_every: 10, home_version: String::new() }),
+        home_waiting: AtomicUsize::new(0),
     });
 
     let router = Router::new()

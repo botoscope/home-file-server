@@ -729,10 +729,17 @@ video.viewer-media { width: 100%; height: 100%; background: #000; }
 .mailbox-state.error { color: var(--danger); }
 .mailbox-state.off { color: var(--muted); font-weight: 400; }
 .field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.field-pair.wide-first { grid-template-columns: 1fr 160px; }
+.mailbox-ssh { margin: 0 0 14px; padding: 2px 0 2px 14px; border-left: 3px solid var(--line, #d8dde6); }
+.mailbox-ssh > .field-hint:first-child { margin: 0 0 12px; }
+.mailbox-ssh > .field:last-of-type { margin-bottom: 4px; }
+.server-key { word-break: break-all; }
+.link-btn { padding: 0; border: 0; background: none; color: var(--accent, #2563eb); font: inherit; cursor: pointer; text-decoration: underline; }
 .form-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .mailbox-section .private-row { margin-bottom: 14px; }
 @media (max-width: 640px) {
   .field-pair { grid-template-columns: 1fr; }
+  .field-pair.wide-first { grid-template-columns: 1fr 104px; gap: 0 10px; }
   .form-actions .btn { flex: 1 1 100%; height: 44px; }
 }
 .private-row { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0 4px; cursor: pointer; }

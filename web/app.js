@@ -2177,13 +2177,13 @@
   // server, this server comes by for them. Off until the administrator
   // enters the address and the key.
   function mailboxSection(main, box) {
-    const on = h('input', { class: 'check', type: 'checkbox' });
+    const on = h('input', { class: 'check', type: 'checkbox', name: 'mb_on' });
     on.checked = box.on;
-    const url = h('input', { class: 'input', type: 'url', value: box.url, maxlength: '300', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', placeholder: 'https://' });
-    const key = h('input', { class: 'input', type: 'password', maxlength: '200', autocomplete: 'new-password', placeholder: box.key_set ? S.mailbox_key_saved : '' });
-    const every = h('input', { class: 'input short-input', type: 'number', min: '1', max: '3600', step: '1', value: String(box.every) });
-    const name = h('input', { class: 'input', type: 'text', maxlength: '40', autocomplete: 'off', value: box.name });
-    const rights = h('select', { class: 'input' },
+    const url = h('input', { class: 'input', type: 'url', name: 'mb_url', value: box.url, maxlength: '300', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', placeholder: 'https://' });
+    const key = h('input', { class: 'input', type: 'password', name: 'mb_key', maxlength: '200', autocomplete: 'new-password', placeholder: box.key_set ? S.mailbox_key_saved : '' });
+    const every = h('input', { class: 'input short-input', type: 'number', name: 'mb_every', min: '1', max: '3600', step: '1', value: String(box.every) });
+    const name = h('input', { class: 'input', type: 'text', name: 'mb_name', maxlength: '40', autocomplete: 'off', value: box.name });
+    const rights = h('select', { class: 'input', name: 'mb_rights' },
       h('option', { value: '0', text: S.rights_ro }),
       h('option', { value: '1', text: S.keys_rights_rw }));
     // Before the first set-up the usual case is offered: an agent that
@@ -2193,6 +2193,61 @@
     const errorEl = h('div', { class: 'form-error', role: 'alert' });
     const save = h('button', { class: 'btn primary', type: 'submit', text: S.save });
     const check = h('button', { class: 'btn', type: 'button', text: S.mailbox_check });
+
+    // Two ways to the mailbox: at an address, or through SSH. Only the
+    // fields of the chosen way are shown.
+    const mode = h('select', { class: 'input', name: 'mb_mode' },
+      h('option', { value: 'direct', text: S.mailbox_mode_direct }),
+      h('option', { value: 'ssh', text: S.mailbox_mode_ssh }));
+    mode.value = box.mode;
+    const sshHost = h('input', { class: 'input', type: 'text', name: 'mb_ssh_host', value: box.ssh.host, maxlength: '255', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none' });
+    const sshPort = h('input', { class: 'input short-input', type: 'number', name: 'mb_ssh_port', min: '1', max: '65535', step: '1', value: String(box.ssh.port) });
+    const sshUser = h('input', { class: 'input', type: 'text', name: 'mb_ssh_user', value: box.ssh.user, maxlength: '64', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none' });
+    const sshAuth = h('select', { class: 'input', name: 'mb_ssh_auth' },
+      h('option', { value: 'key', text: S.mailbox_ssh_auth_key }),
+      h('option', { value: 'password', text: S.mailbox_ssh_auth_password }));
+    sshAuth.value = box.ssh.auth;
+    const sshKeyPath = h('input', { class: 'input', type: 'text', name: 'mb_ssh_key_path', value: box.ssh.key_path, maxlength: '500', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none' });
+    const sshSecret = h('input', { class: 'input', type: 'password', name: 'mb_ssh_secret', maxlength: '500', autocomplete: 'new-password' });
+    const sshTarget = h('input', { class: 'input', type: 'text', name: 'mb_ssh_target', value: box.ssh.target, maxlength: '300', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none' });
+    const secretLabel = h('span', { class: 'field-label' });
+    const secretHint = h('span', { class: 'field-hint', text: S.mailbox_ssh_passphrase_hint });
+    const secretField = h('label', { class: 'field' }, secretLabel, sshSecret, secretHint);
+    const keyPathField = field(S.mailbox_ssh_key_path, sshKeyPath, S.mailbox_ssh_key_path_hint);
+    const serverKeyText = h('span');
+    const forget = h('button', { class: 'link-btn', type: 'button', text: S.mailbox_ssh_forget });
+    const serverKeyLine = h('p', { class: 'field-hint server-key' }, serverKeyText, ' ', forget);
+    const urlField = field(S.mailbox_url, url, S.mailbox_url_hint);
+    const everyField = field(S.mailbox_every, every, S.mailbox_every_hint);
+    const sshGroup = h('div', { class: 'mailbox-ssh' },
+      h('p', { class: 'field-hint', text: S.mailbox_mode_ssh_hint }),
+      h('div', { class: 'field-pair wide-first' },
+        field(S.mailbox_ssh_host, sshHost),
+        field(S.mailbox_ssh_port, sshPort)),
+      h('div', { class: 'field-pair' },
+        field(S.mailbox_ssh_user, sshUser),
+        field(S.mailbox_ssh_auth, sshAuth)),
+      keyPathField,
+      secretField,
+      field(S.mailbox_ssh_target, sshTarget, S.mailbox_ssh_target_hint),
+      serverKeyLine);
+    function showWay() {
+      const ssh = mode.value === 'ssh';
+      const byPassword = sshAuth.value === 'password';
+      sshGroup.hidden = !ssh;
+      urlField.hidden = ssh;
+      everyField.hidden = ssh;
+      keyPathField.hidden = byPassword;
+      secretLabel.textContent = byPassword ? S.mailbox_ssh_password : S.mailbox_ssh_passphrase;
+      secretHint.hidden = byPassword;
+      // The saved secret belongs to the saved way of signing in.
+      const kept = box.ssh.secret_set && box.ssh.auth === sshAuth.value;
+      sshSecret.placeholder = kept ? S.mailbox_ssh_secret_saved : '';
+      serverKeyLine.hidden = !box.ssh.server_key;
+      serverKeyText.textContent = t('mailbox_ssh_server_key', { key: box.ssh.server_key });
+    }
+    mode.addEventListener('change', showWay);
+    sshAuth.addEventListener('change', showWay);
 
     function showState(now) {
       box = now;
@@ -2204,13 +2259,15 @@
       } else if (box.state === 'error' && box.last_error) {
         text = t('mailbox_state_error', { why: S.errors[box.last_error.code] || S.errors.unknown });
         cls = 'error';
-      } else if (box.on && box.url && box.key_set) {
+      } else if (box.ready) {
         text = S.mailbox_state_waiting;
       }
       stateEl.textContent = text;
       stateEl.className = 'mailbox-state ' + cls;
-      check.disabled = !(box.url && box.key_set);
+      const placed = box.mode === 'ssh' ? box.ssh.host && box.ssh.user : box.url;
+      check.disabled = !(placed && box.key_set);
       key.placeholder = box.key_set ? S.mailbox_key_saved : '';
+      showWay();
     }
     showState(box);
 
@@ -2230,34 +2287,47 @@
 
     const form = h('form', { novalidate: true },
       h('label', { class: 'private-row' }, on, h('span', { class: 'private-text' }, h('span', { class: 'private-title', text: S.mailbox_on }))),
-      field(S.mailbox_url, url, S.mailbox_url_hint),
+      field(S.mailbox_mode, mode),
+      urlField,
+      sshGroup,
       field(S.mailbox_key, key, S.mailbox_key_hint),
-      h('div', { class: 'field-pair' },
-        field(S.mailbox_every, every, S.mailbox_every_hint),
-        field(S.mailbox_name, name, S.mailbox_name_hint)),
+      everyField,
+      field(S.mailbox_name, name, S.mailbox_name_hint),
       field(S.mailbox_rights, rights, S.mailbox_rights_hint),
       errorEl,
       h('div', { class: 'form-actions' }, save, check));
-    form.addEventListener('submit', async function (e) {
-      e.preventDefault();
+    async function store(forgetServer) {
       save.disabled = true;
       errorEl.textContent = '';
       try {
         const answer = await api('POST', '/api/admin/mailbox', {
           on: on.checked, url: url.value, key: key.value, every: parseInt(every.value, 10) || 0,
           name: name.value, write: rights.value === '1',
+          mode: mode.value, ssh_host: sshHost.value, ssh_port: parseInt(sshPort.value, 10) || 0, ssh_user: sshUser.value,
+          ssh_auth: sshAuth.value, ssh_key_path: sshKeyPath.value, ssh_secret: sshSecret.value, ssh_target: sshTarget.value,
+          ssh_forget_server: !!forgetServer,
         });
         key.value = '';
+        sshSecret.value = '';
         url.value = answer.mailbox.url;
         name.value = answer.mailbox.name;
+        sshHost.value = answer.mailbox.ssh.host;
+        sshUser.value = answer.mailbox.ssh.user;
+        sshKeyPath.value = answer.mailbox.ssh.key_path;
+        sshTarget.value = answer.mailbox.ssh.target;
         showState(answer.mailbox);
-        toast(S.saved);
-        watch(4);
+        toast(forgetServer ? S.mailbox_ssh_forget_done : S.saved);
+        watch(6);
       } catch (err) {
         errorEl.textContent = errText(err);
       }
       save.disabled = false;
+    }
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      store(false);
     });
+    forget.addEventListener('click', function () { store(true); });
     check.addEventListener('click', async function () {
       check.disabled = true;
       errorEl.textContent = '';

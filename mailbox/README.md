@@ -4,14 +4,17 @@ A small service for Linux servers that lets an AI agent on the internet work wit
 [home file server](../README.md) **while nothing at home is opened to the outside**.
 
 ```
- agent  ──letters, files──▶  fserver-mailbox  ◀──comes by every few seconds──  home file server
-(anywhere)                  (a server you trust)                               (behind your router)
+ agent  ──letters, files──▶  fserver-mailbox  ◀──comes for them by itself──  home file server
+(anywhere)                  (a server you trust)                             (behind your router)
 ```
 
 - The agent leaves **letters** (commands) and files in the mailbox.
 - The home file server comes by on its own, takes them, does the work at home and leaves the answers.
-- Both sides only make *outgoing* requests to the mailbox. No port forwarding, no tunnel, no dynamic DNS,
-  nothing listening at home for the internet.
+- Both sides only make *outgoing* connections. No port forwarding on the router, no dynamic DNS, nothing listening
+  at home for the internet.
+- The home file server reaches the mailbox either at an address ([HTTPS in front](#https-in-front)), visiting every
+  few seconds, or [through SSH](#no-address-at-all-through-ssh), where the mailbox needs no address at all and a
+  letter is taken the moment it arrives.
 
 It is one program without a database: letters are small JSON files, files are plain files, everything in one data
 folder. A restart loses nothing.
@@ -21,14 +24,15 @@ folder. A restart loses nothing.
 - An agent that lives on a server (a publishing agent, a bot, a scheduled job) has to put files on the home server or
   read files from it.
 - You want that without exposing the home network: no opened ports, no VPN for the agent.
-- You have a server you trust, reachable over HTTPS, where a small service can run.
+- You have a server you trust where a small service can run, reachable over HTTPS or just over SSH.
 
 When **not** to use it:
 
 - The program runs inside the home network. It can talk to the home server directly with a
   [program key](../README.md#backups-from-claude-code); that is faster and simpler.
 - You need to delete, rename or move things remotely. The mailbox cannot do that by design.
-- You need speed. Every request waits until the home server comes by (10 seconds by default), and files travel twice.
+- You need speed. Files travel twice, and at an address every request waits until the home server comes by
+  (10 seconds by default). Through SSH a letter is taken at once: a `ping` is answered in about a third of a second.
 
 ## What the agent can do
 
@@ -130,18 +134,68 @@ When the mailbox lives under a path, tell it its public address so that `/help` 
 
 If the agent runs on the same server it can use `http://127.0.0.1:8787` directly.
 
+## No address at all: through SSH
+
+The home file server (version 1.2.0 or newer) can reach the mailbox through the SSH access the server already has.
+Nothing is added to the web server and no address is published: the mailbox keeps listening on `127.0.0.1:8787`, the
+home server signs in over SSH and has that one port forwarded to itself. On that steady connection it keeps a request
+waiting at the mailbox, so a letter is taken the moment the agent posts it.
+
+Any SSH account of the server works, with a key file or with a password. Better is an account that can do nothing but
+this. On Debian or Ubuntu, as root:
+
+```sh
+# 1. On the computer of the home file server (Windows has ssh-keygen too): a key pair without a passphrase.
+#    The private key stays there; the line in the .pub file goes to the server.
+ssh-keygen -t ed25519 -N "" -C home-file-server -f C:\Keys\fserver_mailbox
+
+# 2. On the server: a user without a shell and without a password.
+useradd --system --create-home --shell /usr/sbin/nologin fserver-tunnel
+install -d -m 700 -o fserver-tunnel -g fserver-tunnel /home/fserver-tunnel/.ssh
+
+# 3. Its only key, allowed to do one thing: open a connection to the mailbox.
+echo 'restrict,port-forwarding,permitopen="127.0.0.1:8787" ssh-ed25519 AAAA...the line from the .pub file' \
+    > /home/fserver-tunnel/.ssh/authorized_keys
+chown fserver-tunnel:fserver-tunnel /home/fserver-tunnel/.ssh/authorized_keys
+chmod 600 /home/fserver-tunnel/.ssh/authorized_keys
+```
+
+With that key nobody gets a terminal, a file transfer or any other port of the server. The SSH server must allow
+forwarding for this user (`AllowTcpForwarding`, on by default in OpenSSH; some distributions switch it off).
+
+The agent still needs its own way to the mailbox. On the same server that is `http://127.0.0.1:8787`; from another
+machine it is an address behind HTTPS as above, and the two ways work side by side: the agent at the address, the
+home server through SSH.
+
 ## Connect the home file server
 
-On the home file server (version 1.1.0 or newer): **Settings → Mailbox for an agent**.
+On the home file server: **Settings → Mailbox for an agent**. Choose **How to reach the mailbox**.
+
+At an address:
 
 1. Address of the mailbox: `https://example.com/mailbox`.
-2. Key of the home server: the `fmh_…` key.
-3. How often to come by (10 seconds by default, from 1 to 3600).
-4. Name of the agent (shown in marks as "Administrator through …") and what it may do: read only, or read and create.
-5. Tick **Use the mailbox**, save, press **Check the connection**.
+2. How often to come by (10 seconds by default, from 1 to 3600).
 
-The mailbox is off until you do this. The key is kept encrypted for that computer (Windows DPAPI) and is never shown
-again.
+Through SSH:
+
+1. Server address and SSH port (22 unless the server uses another one), user name.
+2. Sign in with a key file: the path to the private key *on the computer where the home file server runs*, for
+   example `C:\Keys\fserver_mailbox`, and its passphrase if it has one. Or with a password.
+3. Mailbox on that server: `127.0.0.1:8787` unless you changed `listen`.
+
+For both:
+
+1. Key of the home server: the `fmh_…` key.
+2. Name of the agent (shown in marks as "Administrator through …") and what it may do: read only, or read and create.
+3. Tick **Use the mailbox**, save, press **Check the connection**.
+
+The mailbox is off until you do this. The key of the home server, the SSH password and the passphrase are kept
+encrypted for that computer (Windows DPAPI) and are never shown again. The key file is not copied anywhere: it is read
+from its path at every connection, so it has to stay there.
+
+At the first SSH connection the home file server remembers the key of the server and shows its fingerprint in the
+settings; compare it once with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server. A server that later
+shows another key is refused until you press **Forget it**.
 
 ## Give it to the agent
 
@@ -190,7 +244,11 @@ The data folder is set with `--dir` or the environment variable `MAILBOX_DIR`.
   mailbox off on the settings page (it stops at once), then make new keys.
 - Whoever holds the home key can only pretend to be the home server towards the mailbox; it gives no access to the
   home network.
-- Keep the service on the loopback address behind HTTPS. Over plain HTTP the keys travel unprotected.
+- Keep the service on the loopback address, behind HTTPS or reached through SSH. Over plain HTTP the keys travel
+  unprotected.
+- An SSH account given to the home file server is an account on your server. With a key restricted as shown above it
+  opens one port and nothing else; with an ordinary account, whoever takes over the home computer gets that account.
+  A password is the weaker choice: prefer a key, and if the server takes passwords at all, make it a long one.
 
 ## Files
 
@@ -201,6 +259,8 @@ The data folder is set with `--dir` or the environment variable `MAILBOX_DIR`.
 | `AGENT-PROMPT.md` | a prompt that teaches an agent to use the mailbox |
 | `install.sh` | installer for a Linux server with systemd |
 | `../src/mailbox.rs` | the other side: the part of the home file server that comes by |
+| `../src/tunnel.rs` | its SSH way to the mailbox |
 | `../tests/mailbox.mjs` | end-to-end check of both programs together |
+| `../tests/mailbox-ssh.mjs` | the same through SSH, against an SSH server in Docker |
 
 Licence: MIT, see [../LICENSE](../LICENSE).

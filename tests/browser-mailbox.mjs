@@ -127,18 +127,14 @@ try {
     writeFileSync(join(shotsDir, name), Buffer.from(data, 'base64'));
   };
   const box = `document.querySelector('.mailbox-section')`;
-  // The inputs of the section, in the order of the form.
+  // Fills the named fields of the section and saves.
   const fill = (values) => evaluate(`(() => {
     const s = ${box};
     const v = ${JSON.stringify(values)};
-    const on = s.querySelector('input[type=checkbox]');
-    const [url, key, every, name] = [...s.querySelectorAll('input:not([type=checkbox])')];
-    if ('on' in v) on.checked = v.on;
-    if ('url' in v) url.value = v.url;
-    if ('key' in v) key.value = v.key;
-    if ('every' in v) every.value = v.every;
-    if ('name' in v) name.value = v.name;
-    if ('write' in v) s.querySelector('select').value = v.write ? '1' : '0';
+    const field = (name) => s.querySelector('[name=mb_' + name + ']');
+    if ('on' in v) field('on').checked = v.on;
+    for (const name of ['url', 'key', 'every', 'name']) if (name in v) field(name).value = v[name];
+    if ('write' in v) field('rights').value = v.write ? '1' : '0';
     s.querySelector('form').requestSubmit();
     return true;
   })()`);
@@ -164,8 +160,8 @@ try {
   // ---- off by default
   await openSettings();
   check('the section is on the settings page', (await evaluate(`${box}.querySelector('h2').textContent`)) === T.mailbox_title);
-  check('it is switched off by default', (await evaluate(`${box}.querySelector('input[type=checkbox]').checked`)) === false && (await stateText()) === T.mailbox_state_off);
-  check('the interval is 10 seconds by default', (await evaluate(`${box}.querySelector('input[type=number]').value`)) === '10');
+  check('it is switched off by default', (await evaluate(`${box}.querySelector('[name=mb_on]').checked`)) === false && (await stateText()) === T.mailbox_state_off);
+  check('the interval is 10 seconds by default', (await evaluate(`${box}.querySelector('[name=mb_every]').value`)) === '10');
   check('the check button waits for an address and a key', await evaluate(`[...${box}.querySelectorAll('button')].some((b) => b.textContent === S.mailbox_check && b.disabled)`));
   await shot('mailbox-off.png', '.mailbox-section');
 
@@ -184,7 +180,7 @@ try {
   await fill({ on: true, url: BOX + '/', key: agentKey, every: '1', name: 'Hermes', write: true });
   await waitFor(`${box}.querySelector('.mailbox-state').classList.contains('error')`, 'the error state');
   check('a wrong key: the status line says the key was refused', (await stateText()).includes(T.errors.mailbox_auth), await stateText());
-  check('the key field is emptied after saving', (await evaluate(`${box}.querySelector('input[type=password]').value`)) === '');
+  check('the key field is emptied after saving', (await evaluate(`${box}.querySelector('[name=mb_key]').value`)) === '');
   check('the address is tidied', (await evaluate(`${box}.querySelector('input[type=url]').value`)) === BOX);
   await evaluate(`[...${box}.querySelectorAll('button')].find((b) => b.textContent === S.mailbox_check).click()`);
   await waitFor(`${box}.querySelector('.form-error').textContent !== ''`, 'the check answer');
@@ -216,8 +212,8 @@ try {
   await openSettings();
   const html = await evaluate(`document.documentElement.outerHTML`);
   check('after a reload the key is nowhere on the page', !html.includes(homeKey) && !html.includes(homeKey.slice(4, 24)));
-  check('the key field says a key is saved', (await evaluate(`${box}.querySelector('input[type=password]').placeholder`)) === T.mailbox_key_saved);
-  check('the saved values are shown', await evaluate(`(() => { const s = ${box}; return s.querySelector('input[type=checkbox]').checked && s.querySelector('input[type=url]').value === ${JSON.stringify(BOX)} && s.querySelector('input[type=number]').value === '1' && s.querySelector('select').value === '1'; })()`));
+  check('the key field says a key is saved', (await evaluate(`${box}.querySelector('[name=mb_key]').placeholder`)) === T.mailbox_key_saved);
+  check('the saved values are shown', await evaluate(`(() => { const s = ${box}; return s.querySelector('[name=mb_on]').checked && s.querySelector('[name=mb_url]').value === ${JSON.stringify(BOX)} && s.querySelector('[name=mb_every]').value === '1' && s.querySelector('[name=mb_rights]').value === '1' && s.querySelector('[name=mb_mode]').value === 'direct'; })()`));
   check('still connected', await waitFor(`${box}.querySelector('.mailbox-state').classList.contains('ok')`, 'the connected state'));
 
   // ---- the file is in the list, marked as stored through the agent

@@ -1,6 +1,6 @@
 # Home File Server (fserver)
 
-**Version 1.1.0**
+**Version 1.2.0**
 
 A file server for the home Wi-Fi. One Windows executable with the web interface inside: it runs as a Windows service,
 and everybody at home opens `http://f.local` in a browser on a computer or a phone to upload, view and download files.
@@ -189,20 +189,32 @@ home server, and should not. For that case there is the **mailbox**: a small sep
 trust, in the folder [`mailbox/`](mailbox/README.md).
 
 - The agent leaves letters (`list`, `get`, `mkdir`, `describe`) and files in the mailbox.
-- The home server comes by every few seconds (10 by default), takes them, does the work and leaves the answers. Files
-  the agent sends land in the folder `Default` unless it names another one, and are erased from the mailbox once they
-  are stored at home.
+- The home server takes them, does the work and leaves the answers. Files the agent sends land in the folder
+  `Default` unless it names another one, and are erased from the mailbox once they are stored at home.
 - Both sides make only outgoing requests. No port is forwarded and nothing at home listens for the internet.
 - The agent can read and, if you allow it, create. It can never delete, rename or move. What it stores is marked
   "Administrator through <name of the agent>" on the page and in the journal.
 
-It is off by default. To use it: build and start the service on the server
-([mailbox/README.md](mailbox/README.md)), then on the home server open **Settings → Mailbox for an agent**, enter the
-address of the mailbox and the key of the home server, choose how often to come by and what the agent may do, tick
-**Use the mailbox** and press **Check the connection**. The protocol the agent follows is in
-[mailbox/PROTOCOL.md](mailbox/PROTOCOL.md); the service serves the same text to the agent at `/help`.
+The home server reaches the mailbox in one of two ways, chosen in the settings:
 
-![Mailbox in the settings](docs/screenshots/mailbox.png)
+| Way | What the mailbox needs | How fast a letter is taken |
+|---|---|---|
+| **At an address** (HTTP or HTTPS) | an address of its own, usually a path of a site behind HTTPS | at the next visit: every few seconds, 10 by default |
+| **Through SSH** | nothing but the SSH access the server already has; the mailbox stays on the loopback address | at once: the home server keeps one connection open and waits on it |
+
+Through SSH the home server signs in on the server with a **key file** (you enter the path to the private key on the
+computer where the home server runs, and its passphrase if it has one) or with a **password**. The key of the server
+is remembered at the first connection and checked at every later one.
+
+It is off by default. To use it: build and start the service on the server
+([mailbox/README.md](mailbox/README.md)), then on the home server open **Settings → Mailbox for an agent**, choose
+the way, fill in its fields and the key of the home server, say what the agent may do, tick **Use the mailbox** and
+press **Check the connection**. The protocol the agent follows is in [mailbox/PROTOCOL.md](mailbox/PROTOCOL.md); the
+service serves the same text to the agent at `/help`.
+
+![Mailbox in the settings, through SSH](docs/screenshots/mailbox-ssh.png)
+
+![Mailbox in the settings, at an address](docs/screenshots/mailbox.png)
 
 ## Security, in plain words
 
@@ -214,8 +226,14 @@ address of the mailbox and the key of the home server, choose how often to come 
 - The service runs as LocalSystem, which is why network drives do not work as a storage folder: use a local disk.
 - A path can never leave the storage folder; the checks are covered by tests.
 - The mailbox, when you switch it on, is the only thing that talks to the internet: outgoing HTTPS requests to the
-  one address you entered. Its key is kept encrypted for this computer (Windows DPAPI) and is never shown again. The
-  server that runs the mailbox sees the files that pass through it, so use one you trust.
+  one address you entered, or one outgoing SSH connection to the one server you entered. Its key, and the SSH
+  password or the passphrase of the key file if you entered one, are kept encrypted for this computer (Windows DPAPI)
+  and are never shown again. The key file itself is not copied: the server reads it from the path you gave, so keep
+  that file readable only by you and by the system. The server that runs the mailbox sees the files that pass through
+  it, so use one you trust.
+- Through SSH the server is recognised by its key: a server that suddenly shows another key is refused until you
+  press "Forget it" in the settings. The SSH account is used for one thing only, a forwarded connection to the
+  mailbox; give it an account that can do nothing else ([mailbox/README.md](mailbox/README.md#no-address-at-all-through-ssh)).
 
 ## What it deliberately does not do
 
@@ -265,6 +283,10 @@ Tests:
 - `tests/strings-check.mjs`: every language has the same texts as the English file.
 - `tests/mailbox.mjs <fserver.exe> <fserver-mailbox.exe> <empty folder>`: starts the mailbox service and a fresh
   server on the loopback address and plays the agent: letters, files both ways, refusals, read-only rights, restarts.
+- `tests/mailbox-ssh.mjs <fserver.exe> <linux fserver-mailbox> <empty folder>`: the same through SSH, against an SSH
+  server in Docker ([`tests/ssh-stand`](tests/ssh-stand)): a key file, a key with a passphrase, an RSA key, a
+  password, an account limited to the mailbox, the refusals, a restarted server, a changed server key.
+  `tests/browser-mailbox.mjs` and `tests/browser-mailbox-ssh.mjs` check the settings section in headless Chrome.
 - `tests/mdns-query.mjs <name>`: asks for a `.local` name the way an Android phone does.
 - `tests/service-check.ps1`: checks of the installed service that need administrator rights.
 
@@ -280,6 +302,7 @@ by the author: iPhone and iPad, Windows 11, Android older than 12.
 | `src/access.rs` | Private folders, true spelling of paths, Latin names of folders and files |
 | `src/agent.rs` | Keys for programs and the requests under `/api/agent/` |
 | `src/mailbox.rs` | The visits to the mailbox: settings, the key in DPAPI, letters turned into requests of the program API |
+| `src/tunnel.rs` | The SSH way to the mailbox: sign-in with a key file or a password, the remembered key of the server, the forwarded port |
 | `mailbox/` | The mailbox service for Linux servers: its own Cargo package, protocol, installer, prompt for the agent |
 | `src/files.rs` | Path checks, listing, streamed upload, download with ranges |
 | `src/auth.rs` | Hashing, sessions, permission flags, signed direct links |

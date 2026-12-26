@@ -17,6 +17,7 @@ mod mdns;
 mod server;
 mod service;
 mod state;
+mod tunnel;
 mod types;
 
 fn main() {

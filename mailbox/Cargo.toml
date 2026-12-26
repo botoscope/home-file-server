@@ -1,6 +1,6 @@
 [package]
 name = "fserver-mailbox"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "Mailbox between an agent on the internet and a home file server that is not reachable from outside"
 authors = ["realmag777"]

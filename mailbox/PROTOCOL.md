@@ -124,7 +124,7 @@ curl -H "Authorization: Bearer $KEY" -o contract.pdf "{base}/v1/letters/3f9c2a7d
 
 | request | what it does |
 |---|---|
-| `GET {base}/v1/status` | is the home server coming by (`home_online`, `home_last_seen`), how many letters wait, the limits |
+| `GET {base}/v1/status` | is the home server coming by (`home_online`, `home_last_seen`; `home_instant` is `true` when it takes letters at once), how many letters wait, the limits |
 | `GET {base}/v1/letters?limit=20` | your recent letters, newest first (100 at most) |
 | `DELETE {base}/v1/letters/<id>` | removes a letter and its file from the mailbox; nothing changes on the home server. A letter that is `taken` cannot be removed |
 
@@ -178,7 +178,7 @@ the requests above.
 | request | what it does |
 |---|---|
 | `POST {base}/v1/home/hello` `{"version": "...", "every": 10}` | says it is (again) at work; letters it had taken and not answered go back to the queue |
-| `GET {base}/v1/home/next?every=10` | takes the waiting letters (10 at most), oldest first: `{"letters": [{"id", "command", "args", "file"}]}` |
+| `GET {base}/v1/home/next?every=10` | takes the waiting letters (10 at most), oldest first: `{"letters": [{"id", "command", "args", "file"}]}`. With `&wait=25` (30 at most) the request hangs until a letter comes, so the letter is taken at once |
 | `GET {base}/v1/home/letters/<id>/file` | the file of a `put` letter |
 | `PUT {base}/v1/home/letters/<id>/file?name=<file name>` | the file for a `get` letter; answers `{"size", "sha256"}` |
 | `POST {base}/v1/home/letters/<id>/answer` | `{"ok": true, "answer": {...}}` or `{"ok": false, "error": {"code", "message"}}`; closes the letter, the file of a `put` letter is erased |

@@ -169,6 +169,35 @@ The status line of the section **Settings → Mailbox for an agent** says what i
   state `failed` say why in `error.message`; `forbidden` means the agent is set to "Read only" in the settings.
 - **Large files fail.** The reverse proxy has its own limits: for nginx see `client_max_body_size` and the timeouts
   in [mailbox/README.md](../mailbox/README.md). The mailbox itself takes files up to `max_file_mb` (2 GB by default).
+
+Through SSH:
+
+- **"The server does not answer over SSH."** Check the address and the port from the same computer:
+  `ssh -p <port> <user>@<address>` in a terminal must at least ask for a key or a password. A server that was given
+  several wrong passwords or keys in a row may refuse the address for some minutes (OpenSSH does this by itself,
+  `fail2ban` for longer): wait, or look at the log of the SSH server.
+- **"The server did not let this user in."** With a key file: the public half of that key must be in
+  `~/.ssh/authorized_keys` of that user on the server. With a password: the server must allow passwords at all
+  (`PasswordAuthentication yes`), many allow keys only. After this message the home server tries again only every
+  five minutes, not to get its address banned; saving the settings or a passed **Check the connection** makes it try
+  at once.
+- **"There is no key file at this path, or the server may not read it."** The path is looked up on the computer where
+  the home server runs, not on the computer with the browser. The service runs as LocalSystem: a file on a network
+  drive, or one only your own account may read, is out of its reach. A file inside your own profile
+  (`C:\Users\<you>\.ssh\...`) normally works.
+- **"The key file is protected by a passphrase."** Enter the passphrase in the field below the path. If it is entered
+  and the message stays, it is wrong.
+- **"This file is not a private SSH key."** The private key is the file *without* `.pub`, in the format `ssh-keygen`
+  writes.
+- **"The server shows another key than before."** The key of the server changed since the first connection. If you
+  reinstalled the server or its SSH keys, press **Forget it** next to the remembered key. If you did not, do not:
+  something between the two computers answers in place of the server.
+- **"Signed in, but the mailbox on that server does not answer."** The mailbox service is not running
+  (`systemctl status fserver-mailbox`), listens somewhere else than the field "Mailbox on that server" says
+  (`127.0.0.1:8787` unless you changed it), or the SSH account is not allowed to forward connections there
+  (`AllowTcpForwarding`, `permitopen` in `authorized_keys`).
+- `curl -H "Authorization: Bearer <agent key>" <address>/v1/status` on the server shows `home_instant: true` while the
+  home server is connected through SSH and waiting for letters.
 - The log of the home server (`fserver.log` next to the program) has a line for every letter:
   `mailbox: letter <id> (<command>) done` or `refused: <code>`. The key is never written there.
 
