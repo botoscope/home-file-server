@@ -50,6 +50,9 @@ const SSH_PORT_DEFAULT: u16 = 22;
 /// Where the mailbox listens on its server unless the settings say otherwise.
 const SSH_TARGET_DEFAULT: &str = "127.0.0.1:8787";
 const KEY_PATH_MAX: usize = 500;
+/// The largest key file taken from the page. Real keys are a few kilobytes.
+const KEY_TEXT_MAX: usize = 32 * 1024;
+const KEY_NAME_MAX: usize = 100;
 /// How long one request hangs at the mailbox when the connection is steady.
 const WAIT_SECONDS: u64 = 25;
 /// Pause before the SSH connection is tried again after it broke.
@@ -148,7 +151,12 @@ pub struct Ssh {
     pub user: String,
     /// True: sign in with a password. False: with a key file.
     pub by_password: bool,
+    /// The key file on this computer; empty when the key was chosen on the
+    /// page and is kept here.
     pub key_path: String,
+    /// A key chosen on the page: its text, and the name of the file it came from.
+    key_text: String,
+    pub key_name: String,
     /// The password, or the passphrase of the key file.
     secret: String,
     /// Where the mailbox listens, seen from the server: "host:port".
@@ -159,7 +167,7 @@ pub struct Ssh {
 
 impl Ssh {
     fn complete(&self) -> bool {
-        !self.host.is_empty() && !self.user.is_empty() && if self.by_password { !self.secret.is_empty() } else { !self.key_path.is_empty() }
+        !self.host.is_empty() && !self.user.is_empty() && if self.by_password { !self.secret.is_empty() } else { !self.key_path.is_empty() || !self.key_text.is_empty() }
     }
 
     /// "user@host:port" for the log and the journal.
@@ -176,7 +184,11 @@ impl Ssh {
             auth: if self.by_password {
                 tunnel::Auth::Password(self.secret.clone())
             } else {
-                tunnel::Auth::Key { path: self.key_path.clone(), passphrase: Some(self.secret.clone()).filter(|s| !s.is_empty()) }
+                tunnel::Auth::Key {
+                    path: self.key_path.clone(),
+                    text: Some(self.key_text.clone()).filter(|t| !t.is_empty()),
+                    passphrase: Some(self.secret.clone()).filter(|s| !s.is_empty()),
+                }
             },
             target_host,
             target_port,
@@ -210,6 +222,8 @@ impl Config {
                 user: get("mailbox_ssh_user"),
                 by_password: get("mailbox_ssh_auth") == "password",
                 key_path: get("mailbox_ssh_key_path"),
+                key_text: reveal(&get("mailbox_ssh_key_data")).unwrap_or_default(),
+                key_name: get("mailbox_ssh_key_name"),
                 secret: reveal(&get("mailbox_ssh_secret")).unwrap_or_default(),
                 target: Some(get("mailbox_ssh_target")).filter(|t| !t.is_empty()).unwrap_or_else(|| SSH_TARGET_DEFAULT.to_string()),
                 server_key: get("mailbox_ssh_server_key"),
@@ -337,6 +351,8 @@ pub fn settings_json(state: &Shared) -> Value {
             "user": cfg.ssh.user,
             "auth": if cfg.ssh.by_password { "password" } else { "key" },
             "key_path": cfg.ssh.key_path,
+            "key_stored": !cfg.ssh.key_text.is_empty(),
+            "key_name": cfg.ssh.key_name,
             "secret_set": !cfg.ssh.secret.is_empty(),
             "target": cfg.ssh.target,
             "server_key": cfg.ssh.server_key,
@@ -374,6 +390,12 @@ pub struct MailboxBody {
     ssh_auth: String,
     #[serde(default)]
     ssh_key_path: String,
+    /// The content of a key file chosen on the page, and the name of that
+    /// file. Empty: the path above, or the key that is stored already.
+    #[serde(default)]
+    ssh_key_text: String,
+    #[serde(default)]
+    ssh_key_name: String,
     /// A new password or passphrase; empty keeps the one that is stored.
     #[serde(default)]
     ssh_secret: String,
@@ -385,10 +407,21 @@ pub struct MailboxBody {
     ssh_forget_server: bool,
 }
 
+/// What a saved form does to the key the home server signs in with.
+enum KeyChange {
+    /// The key that is set already stays.
+    Keep,
+    /// A file on this computer.
+    Path(String),
+    /// A key chosen on the page, kept in the database.
+    Text { text: String, name: String },
+}
+
 /// The SSH fields of the form, checked. `secret` is `None` when the stored
 /// one stays.
 struct SshInput {
     ssh: Ssh,
+    key: KeyChange,
     secret: Option<String>,
 }
 
@@ -406,20 +439,49 @@ fn check_ssh(body: &MailboxBody, before: &Ssh) -> Result<SshInput, ApiError> {
     let by_password = body.ssh_auth == "password";
     // A path copied from Explorer comes in quotes.
     let key_path = body.ssh_key_path.trim().trim_matches('"').trim().to_string();
-    if !by_password {
-        if key_path.is_empty() || key_path.chars().count() > KEY_PATH_MAX || key_path.chars().any(char::is_control) {
+    let key = if by_password {
+        KeyChange::Keep
+    } else if !body.ssh_key_text.trim().is_empty() {
+        // A file chosen on the page wins over a typed path.
+        if body.ssh_key_text.len() > KEY_TEXT_MAX {
+            return Err(ApiError::bad("mailbox_ssh_key_big"));
+        }
+        if !tunnel::looks_like_private_key(&body.ssh_key_text) {
+            return Err(ApiError::bad("mailbox_ssh_key_bad"));
+        }
+        // Only the name, whatever folder the browser may have sent with it.
+        let name = body.ssh_key_name.rsplit(['/', '\\']).next().unwrap_or("");
+        let name: String = name.chars().filter(|c| !c.is_control()).take(KEY_NAME_MAX).collect::<String>().trim().to_string();
+        KeyChange::Text {
+            text: format!("{}\n", body.ssh_key_text.replace("\r\n", "\n").trim()),
+            name: if name.is_empty() { "key".to_string() } else { name },
+        }
+    } else if !key_path.is_empty() {
+        if key_path.chars().count() > KEY_PATH_MAX || key_path.chars().any(char::is_control) {
             return Err(ApiError::bad("bad_mailbox_ssh_key_path"));
         }
         if !std::path::Path::new(&key_path).is_file() {
             return Err(ApiError::bad("mailbox_ssh_key_file"));
         }
-    }
+        // The same path as before with a stored key next to it cannot
+        // happen: a stored key empties the path.
+        KeyChange::Path(key_path)
+    } else if !before.key_text.is_empty() {
+        KeyChange::Keep
+    } else {
+        return Err(ApiError::bad("bad_mailbox_ssh_key_path"));
+    };
     if body.ssh_secret.chars().count() > 500 || body.ssh_secret.chars().any(char::is_control) {
         return Err(ApiError::bad("mailbox_ssh_no_password"));
     }
     // The stored password or passphrase belongs to one way of signing in
     // and one key file: with another one it is dropped.
-    let same_login = before.by_password == by_password && (by_password || before.key_path == key_path);
+    let same_key = match &key {
+        KeyChange::Keep => true,
+        KeyChange::Path(path) => before.key_text.is_empty() && before.key_path == *path,
+        KeyChange::Text { .. } => false,
+    };
+    let same_login = before.by_password == by_password && (by_password || same_key);
     let secret = if !body.ssh_secret.is_empty() {
         Some(body.ssh_secret.clone())
     } else if same_login {
@@ -442,11 +504,15 @@ fn check_ssh(body: &MailboxBody, before: &Ssh) -> Result<SshInput, ApiError> {
             port: port as u16,
             user,
             by_password,
-            key_path: if by_password { before.key_path.clone() } else { key_path },
+            // The key fields are stored from `key` below.
+            key_path: String::new(),
+            key_text: String::new(),
+            key_name: String::new(),
             secret: String::new(),
             target,
             server_key: if same_server { before.server_key.clone() } else { String::new() },
         },
+        key,
         secret,
     })
 }
@@ -504,7 +570,19 @@ pub async fn settings_set(State(state): State<Shared>, user: Principal, Json(bod
             db::set_setting(&conn, "mailbox_ssh_port", &input.ssh.port.to_string())?;
             db::set_setting(&conn, "mailbox_ssh_user", &input.ssh.user)?;
             db::set_setting(&conn, "mailbox_ssh_auth", if input.ssh.by_password { "password" } else { "key" })?;
-            db::set_setting(&conn, "mailbox_ssh_key_path", &input.ssh.key_path)?;
+            match &input.key {
+                KeyChange::Keep => {}
+                KeyChange::Path(path) => {
+                    db::set_setting(&conn, "mailbox_ssh_key_path", path)?;
+                    db::set_setting(&conn, "mailbox_ssh_key_data", "")?;
+                    db::set_setting(&conn, "mailbox_ssh_key_name", "")?;
+                }
+                KeyChange::Text { text, name } => {
+                    db::set_setting(&conn, "mailbox_ssh_key_path", "")?;
+                    db::set_setting(&conn, "mailbox_ssh_key_data", &seal(text).ok_or_else(|| ApiError::bad("internal"))?)?;
+                    db::set_setting(&conn, "mailbox_ssh_key_name", name)?;
+                }
+            }
             db::set_setting(&conn, "mailbox_ssh_target", &input.ssh.target)?;
             db::set_setting(&conn, "mailbox_ssh_server_key", &input.ssh.server_key)?;
             match input.secret.as_deref() {

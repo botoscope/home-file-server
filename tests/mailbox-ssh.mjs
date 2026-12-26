@@ -229,6 +229,35 @@ try {
   await viaSsh({ ssh_key_path: keyFile('id_plain.pub') });
   check('the public half instead of the key: said in words', (await connectionCheck()) === 'mailbox_ssh_key_bad');
 
+  // ---- a key chosen on the page: its text is sent and kept on the server
+  const plainText = readFileSync(join(keys, 'id_plain'), 'utf8');
+  const keyBody = plainText.split('\n')[1];
+  saved = await viaSsh({ ssh_key_path: '', ssh_key_text: plainText, ssh_key_name: 'C:\\fakepath\\id_plain' });
+  check('a chosen key is taken: kept on the server under its file name, no path', saved.status === 200 && saved.data.mailbox.ssh.key_stored === true && saved.data.mailbox.ssh.key_name === 'id_plain' && saved.data.mailbox.ssh.key_path === '', JSON.stringify(saved.data));
+  check('with the kept key: connected', (await connectionCheck()) === 'ok' && (await connected()) && (await send({ command: 'ping' })).status === 'done');
+  saved = await viaSsh({ ssh_key_path: '' });
+  check('saving again without a file keeps the key', saved.status === 200 && saved.data.mailbox.ssh.key_stored === true && (await connectionCheck()) === 'ok');
+  check('the kept key is never given back', !JSON.stringify((await admin('GET', '/api/admin/settings')).data).includes(keyBody) && !JSON.stringify(saved.data).includes(keyBody));
+  await sleep(500);
+  check('and is not in the database as plain text', !readdirSync(srv).filter((name) => name.startsWith('fserver.db')).map((name) => readFileSync(join(srv, name)).toString('latin1')).join('').includes(keyBody));
+  const lockedText = readFileSync(join(keys, 'id_locked'), 'utf8').replace(/\n/g, '\r\n');
+  saved = await viaSsh({ ssh_key_path: '', ssh_key_text: lockedText, ssh_key_name: 'id_locked' });
+  check('a chosen protected key without its passphrase: taken, and the check says what is missing', saved.status === 200 && saved.data.mailbox.ssh.key_name === 'id_locked' && (await connectionCheck()) === 'mailbox_ssh_key_locked');
+  saved = await viaSsh({ ssh_key_path: '', ssh_secret: passphrase });
+  check('the passphrase added later: connected', saved.status === 200 && (await connectionCheck()) === 'ok' && (await connected()));
+  const refusedKey = async (text, code) => {
+    const res = await viaSsh({ ssh_key_path: '', ssh_key_text: text, ssh_key_name: 'some file' });
+    return res.status === 400 && res.data.error === code ? true : (console.log('     got', res.status, JSON.stringify(res.data)), false);
+  };
+  check('the public half is not taken as a key', await refusedKey(readFileSync(join(keys, 'id_plain.pub'), 'utf8'), 'mailbox_ssh_key_bad'));
+  check('some other file is not taken as a key', await refusedKey('Shopping list:\n- bread\n- milk\n', 'mailbox_ssh_key_bad'));
+  check('a big file is not taken as a key', await refusedKey('-----BEGIN OPENSSH PRIVATE KEY-----\n' + 'A'.repeat(40 * 1024), 'mailbox_ssh_key_big'));
+  box = await state();
+  check('after a refused file the kept key is still there and works', box.ssh.key_stored === true && box.ssh.key_name === 'id_locked' && (await connectionCheck()) === 'ok');
+  saved = await viaSsh({ ssh_key_path: keyFile('id_rsa') });
+  check('a typed path replaces the kept key', saved.status === 200 && saved.data.mailbox.ssh.key_stored === false && saved.data.mailbox.ssh.key_name === '' && saved.data.mailbox.ssh.key_path === keyFile('id_rsa') && saved.data.mailbox.ssh.secret_set === false && (await connectionCheck()) === 'ok');
+  check('no path and no kept key: refused', (await viaSsh({ ssh_key_path: '' })).data.error === 'bad_mailbox_ssh_key_path');
+
   // ---- a user that may only reach the mailbox
   await viaSsh({ ssh_user: 'tunnel', ssh_key_path: keyFile('id_tunnel') });
   check('a user without a shell, with a key limited to the mailbox: connected', (await connectionCheck()) === 'ok' && (await connected()) && (await send({ command: 'ping' })).status === 'done');

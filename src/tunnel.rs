@@ -21,8 +21,10 @@ use tokio::net::TcpListener;
 /// How the home server proves who it is.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Auth {
-    /// A private key file on this computer, with its passphrase if it has one.
-    Key { path: String, passphrase: Option<String> },
+    /// A private key with its passphrase, if it has one. The key is read
+    /// from the file at `path` on this computer, unless `text` holds a key
+    /// the caller keeps itself.
+    Key { path: String, text: Option<String>, passphrase: Option<String> },
     Password(String),
 }
 
@@ -93,6 +95,13 @@ impl client::Handler for ServerCheck {
     }
 }
 
+/// True for a text that has the frame of a private key file. A public key,
+/// a certificate or any other file is told apart before it is stored.
+pub fn looks_like_private_key(text: &str) -> bool {
+    let text = text.trim_start();
+    (text.starts_with("-----BEGIN ") && text.contains("PRIVATE KEY-----")) || text.starts_with("PuTTY-User-Key-File-")
+}
+
 /// What the home server signs in with, made ready before anything goes
 /// over the network: a key file that cannot be read costs the server no
 /// failed connection.
@@ -103,11 +112,14 @@ enum Proof {
 
 fn prepare(auth: &Auth) -> Result<Proof, Fault> {
     match auth {
-        Auth::Key { path, passphrase } => {
-            let text = std::fs::read_to_string(path).map_err(|e| fault("mailbox_ssh_key_file", format!("{path}: {e}")))?;
+        Auth::Key { path, text, passphrase } => {
+            let (text, origin) = match text {
+                Some(text) => (text.clone(), "the stored key".to_string()),
+                None => (std::fs::read_to_string(path).map_err(|e| fault("mailbox_ssh_key_file", format!("{path}: {e}")))?, path.clone()),
+            };
             let key = decode_secret_key(&text, passphrase.as_deref()).map_err(|e| {
                 let locked = matches!(e, russh::keys::Error::KeyIsEncrypted) || passphrase.is_some();
-                fault(if locked { "mailbox_ssh_key_locked" } else { "mailbox_ssh_key_bad" }, format!("{path}: {e}"))
+                fault(if locked { "mailbox_ssh_key_locked" } else { "mailbox_ssh_key_bad" }, format!("{origin}: {e}"))
             })?;
             Ok(Proof::Key(Arc::new(key)))
         }

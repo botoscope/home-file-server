@@ -1,6 +1,6 @@
 # Home File Server (fserver)
 
-**Version 1.2.0**
+**Version 1.2.1**
 
 A file server for the home Wi-Fi. One Windows executable with the web interface inside: it runs as a Windows service,
 and everybody at home opens `http://f.local` in a browser on a computer or a phone to upload, view and download files.
@@ -202,9 +202,10 @@ The home server reaches the mailbox in one of two ways, chosen in the settings:
 | **At an address** (HTTP or HTTPS) | an address of its own, usually a path of a site behind HTTPS | at the next visit: every few seconds, 10 by default |
 | **Through SSH** | nothing but the SSH access the server already has; the mailbox stays on the loopback address | at once: the home server keeps one connection open and waits on it |
 
-Through SSH the home server signs in on the server with a **key file** (you enter the path to the private key on the
-computer where the home server runs, and its passphrase if it has one) or with a **password**. The key of the server
-is remembered at the first connection and checked at every later one.
+Through SSH the home server signs in on the server with a **key file** or with a **password**. For the key file you
+either type the path to the private key on the computer where the home server runs, or press **Choose a file…** and
+pick the key on the computer you are sitting at; its passphrase, if it has one, goes into the field below. The key of
+the server is remembered at the first connection and checked at every later one.
 
 It is off by default. To use it: build and start the service on the server
 ([mailbox/README.md](mailbox/README.md)), then on the home server open **Settings → Mailbox for an agent**, choose
@@ -228,9 +229,11 @@ service serves the same text to the agent at `/help`.
 - The mailbox, when you switch it on, is the only thing that talks to the internet: outgoing HTTPS requests to the
   one address you entered, or one outgoing SSH connection to the one server you entered. Its key, and the SSH
   password or the passphrase of the key file if you entered one, are kept encrypted for this computer (Windows DPAPI)
-  and are never shown again. The key file itself is not copied: the server reads it from the path you gave, so keep
-  that file readable only by you and by the system. The server that runs the mailbox sees the files that pass through
-  it, so use one you trust.
+  and are never shown again. A key file given by its path is not copied: the server reads it from that path, so keep
+  the file readable only by you and by the system. A key file chosen on the page is copied into the database of the
+  server, encrypted the same way, and is never given back; it travels there over the plain HTTP of the home network,
+  so choose it from a computer you trust on a network you trust. The server that runs the mailbox sees the files that
+  pass through it, so use one you trust.
 - Through SSH the server is recognised by its key: a server that suddenly shows another key is refused until you
   press "Forget it" in the settings. The SSH account is used for one thing only, a forwarded connection to the
   mailbox; give it an account that can do nothing else ([mailbox/README.md](mailbox/README.md#no-address-at-all-through-ssh)).
@@ -284,8 +287,8 @@ Tests:
 - `tests/mailbox.mjs <fserver.exe> <fserver-mailbox.exe> <empty folder>`: starts the mailbox service and a fresh
   server on the loopback address and plays the agent: letters, files both ways, refusals, read-only rights, restarts.
 - `tests/mailbox-ssh.mjs <fserver.exe> <linux fserver-mailbox> <empty folder>`: the same through SSH, against an SSH
-  server in Docker ([`tests/ssh-stand`](tests/ssh-stand)): a key file, a key with a passphrase, an RSA key, a
-  password, an account limited to the mailbox, the refusals, a restarted server, a changed server key.
+  server in Docker ([`tests/ssh-stand`](tests/ssh-stand)): a key file, a key with a passphrase, an RSA key, a key
+  chosen on the page and kept by the server, a password, an account limited to the mailbox, the refusals, a restarted server, a changed server key.
   `tests/browser-mailbox.mjs` and `tests/browser-mailbox-ssh.mjs` check the settings section in headless Chrome.
 - `tests/mdns-query.mjs <name>`: asks for a `.local` name the way an Android phone does.
 - `tests/service-check.ps1`: checks of the installed service that need administrator rights.

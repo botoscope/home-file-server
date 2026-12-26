@@ -1,6 +1,6 @@
 [package]
 name = "fserver"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 description = "Home file server for Windows: one exe, browser UI, LAN only"
 authors = ["realmag777"]

@@ -2213,7 +2213,55 @@
     const secretLabel = h('span', { class: 'field-label' });
     const secretHint = h('span', { class: 'field-hint', text: S.mailbox_ssh_passphrase_hint });
     const secretField = h('label', { class: 'field' }, secretLabel, sshSecret, secretHint);
-    const keyPathField = field(S.mailbox_ssh_key_path, sshKeyPath, S.mailbox_ssh_key_path_hint);
+    // The key file: a path on the computer of the server, or a file chosen
+    // here. A browser gives a page the content of a chosen file and never
+    // its path, so a chosen key is sent to the server and kept there.
+    let chosenKey = null;
+    let typedPath = '';
+    const keyFile = h('input', { type: 'file', name: 'mb_ssh_key_file', hidden: true, tabindex: '-1' });
+    const chooseKey = h('button', { class: 'btn', type: 'button', name: 'mb_ssh_key_choose', text: S.mailbox_ssh_key_choose });
+    const chosenText = h('span');
+    const unchoose = h('button', { class: 'link-btn', type: 'button', text: S.cancel });
+    const chosenLine = h('p', { class: 'field-hint key-chosen', hidden: true }, chosenText, ' ', unchoose);
+    sshKeyPath.setAttribute('aria-label', S.mailbox_ssh_key_path);
+    const keyPathField = h('div', { class: 'field' },
+      h('span', { class: 'field-label', text: S.mailbox_ssh_key_path }),
+      h('div', { class: 'input-with-btn' }, sshKeyPath, chooseKey),
+      chosenLine,
+      h('span', { class: 'field-hint', text: S.mailbox_ssh_key_path_hint }),
+      keyFile);
+    function showKey() {
+      sshKeyPath.disabled = !!chosenKey;
+      chosenLine.hidden = !chosenKey;
+      chosenText.textContent = chosenKey ? t('mailbox_ssh_key_chosen', { name: chosenKey.name }) : '';
+      sshKeyPath.placeholder = !chosenKey && box.ssh.key_stored ? t('mailbox_ssh_key_stored', { name: box.ssh.key_name }) : '';
+    }
+    chooseKey.addEventListener('click', function () { keyFile.click(); });
+    unchoose.addEventListener('click', function () {
+      chosenKey = null;
+      sshKeyPath.value = typedPath;
+      showKey();
+    });
+    keyFile.addEventListener('change', function () {
+      const file = keyFile.files[0];
+      keyFile.value = '';
+      if (!file) return;
+      errorEl.textContent = '';
+      // A key is a few kilobytes of text; anything big is another file.
+      if (file.size > 32 * 1024) {
+        errorEl.textContent = S.errors.mailbox_ssh_key_big;
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = function () {
+        if (!chosenKey) typedPath = sshKeyPath.value;
+        chosenKey = { name: file.name, text: String(reader.result) };
+        sshKeyPath.value = '';
+        showKey();
+      };
+      reader.onerror = function () { errorEl.textContent = S.errors.unknown; };
+      reader.readAsText(file);
+    });
     const serverKeyText = h('span');
     const forget = h('button', { class: 'link-btn', type: 'button', text: S.mailbox_ssh_forget });
     const serverKeyLine = h('p', { class: 'field-hint server-key' }, serverKeyText, ' ', forget);
@@ -2243,6 +2291,7 @@
       // The saved secret belongs to the saved way of signing in.
       const kept = box.ssh.secret_set && box.ssh.auth === sshAuth.value;
       sshSecret.placeholder = kept ? S.mailbox_ssh_secret_saved : '';
+      showKey();
       serverKeyLine.hidden = !box.ssh.server_key;
       serverKeyText.textContent = t('mailbox_ssh_server_key', { key: box.ssh.server_key });
     }
@@ -2304,7 +2353,8 @@
           on: on.checked, url: url.value, key: key.value, every: parseInt(every.value, 10) || 0,
           name: name.value, write: rights.value === '1',
           mode: mode.value, ssh_host: sshHost.value, ssh_port: parseInt(sshPort.value, 10) || 0, ssh_user: sshUser.value,
-          ssh_auth: sshAuth.value, ssh_key_path: sshKeyPath.value, ssh_secret: sshSecret.value, ssh_target: sshTarget.value,
+          ssh_auth: sshAuth.value, ssh_key_path: chosenKey ? '' : sshKeyPath.value, ssh_secret: sshSecret.value, ssh_target: sshTarget.value,
+          ssh_key_text: chosenKey ? chosenKey.text : '', ssh_key_name: chosenKey ? chosenKey.name : '',
           ssh_forget_server: !!forgetServer,
         });
         key.value = '';
@@ -2313,6 +2363,7 @@
         name.value = answer.mailbox.name;
         sshHost.value = answer.mailbox.ssh.host;
         sshUser.value = answer.mailbox.ssh.user;
+        chosenKey = null;
         sshKeyPath.value = answer.mailbox.ssh.key_path;
         sshTarget.value = answer.mailbox.ssh.target;
         showState(answer.mailbox);

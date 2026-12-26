@@ -184,7 +184,10 @@ Through SSH:
 - **"There is no key file at this path, or the server may not read it."** The path is looked up on the computer where
   the home server runs, not on the computer with the browser. The service runs as LocalSystem: a file on a network
   drive, or one only your own account may read, is out of its reach. A file inside your own profile
-  (`C:\Users\<you>\.ssh\...`) normally works.
+  (`C:\Users\<you>\.ssh\...`) normally works. If the path is a problem, press **Choose a file…** next to it and pick
+  the key in the browser: the server then keeps its own encrypted copy and needs no path.
+- **"This file is too big to be a key."** A file chosen with the button may be 32 KB at most; a private key is a few
+  kilobytes of text. Another file was picked.
 - **"The key file is protected by a passphrase."** Enter the passphrase in the field below the path. If it is entered
   and the message stays, it is wrong.
 - **"This file is not a private SSH key."** The private key is the file *without* `.pub`, in the format `ssh-keygen`

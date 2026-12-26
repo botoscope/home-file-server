@@ -179,8 +179,9 @@ At an address:
 Through SSH:
 
 1. Server address and SSH port (22 unless the server uses another one), user name.
-2. Sign in with a key file: the path to the private key *on the computer where the home file server runs*, for
-   example `C:\Keys\fserver_mailbox`, and its passphrase if it has one. Or with a password.
+2. Sign in with a key file: type the path to the private key *on the computer where the home file server runs*, for
+   example `C:\Keys\fserver_mailbox`, or press **Choose a file…** and pick the key on the computer with the browser
+   (home file server 1.2.1 or newer); add its passphrase if it has one. Or sign in with a password.
 3. Mailbox on that server: `127.0.0.1:8787` unless you changed `listen`.
 
 For both:
@@ -190,8 +191,9 @@ For both:
 3. Tick **Use the mailbox**, save, press **Check the connection**.
 
 The mailbox is off until you do this. The key of the home server, the SSH password and the passphrase are kept
-encrypted for that computer (Windows DPAPI) and are never shown again. The key file is not copied anywhere: it is read
-from its path at every connection, so it has to stay there.
+encrypted for that computer (Windows DPAPI) and are never shown again. A key file given by its path is not copied
+anywhere: it is read from its path at every connection, so it has to stay there. A key file chosen with the button is
+copied into the database of the home file server, encrypted the same way; the file you chose is not needed afterwards.
 
 At the first SSH connection the home file server remembers the key of the server and shows its fingerprint in the
 settings; compare it once with `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the server. A server that later

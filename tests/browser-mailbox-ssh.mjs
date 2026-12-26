@@ -248,6 +248,33 @@ try {
   check('"Forget it" says what happens next', await waitFor(`[...document.querySelectorAll('.toast')].some((t) => t.textContent === S.mailbox_ssh_forget_done)`, 'the toast'));
   check('the server is connected again and its key is remembered again', (await isConnected()) && (await waitFor(`${box}.querySelector('.server-key').getClientRects().length > 0`, 'the server key line')));
 
+  // ---- the key file chosen with the button
+  const chooseFile = async (path) => {
+    const { root } = await send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: '.mailbox-section [name=mb_ssh_key_file]' });
+    await send('DOM.setFileInputFiles', { nodeId, files: [path] });
+  };
+  const chosenLine = `${box}.querySelector('.key-chosen')`;
+  check('next to the path there is a button to choose the file', (await shown('ssh_key_choose')) && (await evaluate(`${f('ssh_key_choose')}.textContent`)) === T.mailbox_ssh_key_choose && (await evaluate(`${f('ssh_key_file')}.type`)) === 'file');
+  await chooseFile(join(keys, 'id_plain.pub'));
+  check('a chosen file is named, and the path box steps aside', (await waitFor(`${chosenLine}.getClientRects().length > 0`, 'the chosen line')) && (await evaluate(`${chosenLine}.textContent`)).includes('id_plain.pub') && (await evaluate(`${f('ssh_key_path')}.disabled && ${f('ssh_key_path')}.value === ''`)));
+  await fill({});
+  check('the public half instead of the key: an error in words', (await waitFor(`${box}.querySelector('.form-error').textContent !== ''`, 'an error')) && (await errorText()) === T.errors.mailbox_ssh_key_bad, await errorText());
+  await evaluate(`${chosenLine}.querySelector('button').click()`);
+  check('"Cancel" gives the path box back with the typed path', (await evaluate(`${chosenLine}.getClientRects().length === 0 && !${f('ssh_key_path')}.disabled && ${f('ssh_key_path')}.value === ${JSON.stringify(keyPath)}`)));
+  await chooseFile(join(keys, 'id_plain'));
+  await waitFor(`${chosenLine}.getClientRects().length > 0`, 'the chosen line');
+  await shot('mailbox-ssh-chosen.png', '.mailbox-section');
+  await fill({});
+  check('the chosen key is saved and the server connects with it', (await waitFor(`${chosenLine}.getClientRects().length === 0 && ${f('ssh_key_path')}.placeholder.includes('id_plain')`, 'the saved key')) && (await isConnected()), await stateText());
+  await reload();
+  const keyLine = readFileSync(join(keys, 'id_plain'), 'utf8').split('\n')[1];
+  check('after a reload the box says a key is kept, and the key itself is nowhere on the page',
+    (await evaluate(`${f('ssh_key_path')}.value === '' && ${f('ssh_key_path')}.placeholder`)) === T.mailbox_ssh_key_stored.replace('{name}', 'id_plain') && !(await evaluate('document.documentElement.outerHTML')).includes(keyLine));
+  check('still connected with the kept key', await isConnected());
+  await fill({ ssh_key_path: keyPath });
+  check('a typed path replaces the kept key', (await waitFor(`${f('ssh_key_path')}.value === ${JSON.stringify(keyPath)} && ${f('ssh_key_path')}.placeholder === ''`, 'the path')) && (await isConnected()));
+
   // ---- a password
   await choose('ssh_auth', 'password');
   await fill({ ssh_secret: password });
