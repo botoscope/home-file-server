@@ -1,6 +1,6 @@
 //! Shared application state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
@@ -17,6 +17,17 @@ pub const MAX_FAILS: u32 = 5;
 /// Length of the pause after too many wrong attempts.
 pub const LOCK_SECS: u64 = 60;
 
+/// How many unfinished uploads are remembered for the page to ask about.
+const UPLOAD_FAILURES_KEPT: usize = 64;
+
+/// What the server knows about an upload that did not finish. The browser
+/// often cannot show the answer to a broken upload, so the page asks again.
+pub struct UploadFailure {
+    id: String,
+    pub code: &'static str,
+    pub received: u64,
+}
+
 #[derive(Default)]
 pub struct Lockout {
     fails: u32,
@@ -29,6 +40,7 @@ pub struct AppState {
     /// Server secret used to sign direct file links.
     pub secret: Vec<u8>,
     lockouts: Mutex<HashMap<IpAddr, Lockout>>,
+    upload_failures: Mutex<VecDeque<UploadFailure>>,
     pub mdns: Mutex<Mdns>,
     pub port: AtomicU16,
     setup_done: AtomicBool,
@@ -43,10 +55,32 @@ impl AppState {
             root: RwLock::new(root),
             secret,
             lockouts: Mutex::new(HashMap::new()),
+            upload_failures: Mutex::new(VecDeque::new()),
             mdns: Mutex::new(Mdns::disabled()),
             port: AtomicU16::new(0),
             setup_done: AtomicBool::new(setup_done),
         }
+    }
+
+    /// Remembers why the upload with this id (made up by the page) failed.
+    pub fn note_upload_failure(&self, id: &str, code: &'static str, received: u64) {
+        if id.is_empty() || id.len() > 64 {
+            return;
+        }
+        let mut list = self.upload_failures.lock().unwrap_or_else(|e| e.into_inner());
+        if list.iter().any(|f| f.id == id) {
+            return;
+        }
+        if list.len() >= UPLOAD_FAILURES_KEPT {
+            list.pop_front();
+        }
+        list.push_back(UploadFailure { id: id.to_string(), code, received });
+    }
+
+    /// The error code and the bytes received of a failed upload, if known.
+    pub fn upload_failure(&self, id: &str) -> Option<(&'static str, u64)> {
+        let list = self.upload_failures.lock().unwrap_or_else(|e| e.into_inner());
+        list.iter().find(|f| f.id == id).map(|f| (f.code, f.received))
     }
 
     pub fn db(&self) -> MutexGuard<'_, Connection> {

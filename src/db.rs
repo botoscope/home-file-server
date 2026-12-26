@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS log (
     path   TEXT NOT NULL,
     detail TEXT NOT NULL DEFAULT ''
 );
+
+-- Where each person stopped listening in a folder with audio files.
+-- who: 'admin' or 'u<user id>'.
+CREATE TABLE IF NOT EXISTS listen (
+    who      TEXT NOT NULL,
+    dir      TEXT NOT NULL,
+    file     TEXT NOT NULL,
+    position REAL NOT NULL,
+    updated  INTEGER NOT NULL,
+    PRIMARY KEY (who, dir)
+);
 ";
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -143,6 +154,7 @@ pub fn update_user(
 
 pub fn delete_user(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
+    conn.execute("DELETE FROM listen WHERE who = ?1", [format!("u{id}")])?;
     conn.execute("DELETE FROM users WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -276,6 +288,10 @@ pub fn delete_meta(conn: &Connection, path: &str) -> rusqlite::Result<()> {
         "DELETE FROM meta WHERE path = ?1 OR (path > ?1 || '/' AND path < ?1 || '0')",
         [path],
     )?;
+    conn.execute(
+        "DELETE FROM listen WHERE dir = ?1 OR (dir > ?1 || '/' AND dir < ?1 || '0')",
+        [path],
+    )?;
     Ok(())
 }
 
@@ -291,6 +307,45 @@ pub fn rename_meta(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<
             parent = CASE WHEN path = ?1 THEN ?3 ELSE ?2 || substr(parent, length(?1) + 1) END
          WHERE path = ?1 OR (path > ?1 || '/' AND path < ?1 || '0')",
         params![old, new, parent_of(new)],
+    )?;
+    // Listening positions follow a renamed or moved folder...
+    conn.execute(
+        "UPDATE listen SET dir = ?2 || substr(dir, length(?1) + 1)
+         WHERE dir = ?1 OR (dir > ?1 || '/' AND dir < ?1 || '0')",
+        params![old, new],
+    )?;
+    // ...and a file renamed inside its folder.
+    if parent_of(old) == parent_of(new) {
+        conn.execute(
+            "UPDATE listen SET file = ?3 WHERE dir = ?1 AND file = ?2",
+            params![parent_of(old), name_of(old), name_of(new)],
+        )?;
+    }
+    Ok(())
+}
+
+/// The last component of a relative path.
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+// ---------------------------------------------------------------- listening
+
+/// The file and the second where this person stopped in this folder.
+pub fn get_listen(conn: &Connection, who: &str, dir: &str) -> rusqlite::Result<Option<(String, f64)>> {
+    conn.query_row(
+        "SELECT file, position FROM listen WHERE who = ?1 AND dir = ?2",
+        params![who, dir],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn set_listen(conn: &Connection, who: &str, dir: &str, file: &str, position: f64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO listen (who, dir, file, position, updated) VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(who, dir) DO UPDATE SET file = ?3, position = ?4, updated = ?5",
+        params![who, dir, file, position, crate::state::now()],
     )?;
     Ok(())
 }

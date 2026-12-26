@@ -18,6 +18,7 @@
     path: '',       // current folder, relative to the storage root
     listing: null,  // last answer of /api/list for the current folder
     sel: new Set(), // names selected in the current folder
+    anchor: null,   // name ticked last: the other end of a Shift + click range
   };
 
   // ------------------------------------------------------------ helpers
@@ -380,6 +381,7 @@
 
   function authLost() {
     if (!st.user) return;
+    player.stop();
     st.user = null;
     uploads.abortAll();
     closeAllOverlays();
@@ -494,6 +496,7 @@
     try {
       await api('POST', '/api/logout');
     } catch (e) { /* the cookie is cleared by the server when it can */ }
+    player.stop();
     st.user = null;
     uploads.abortAll();
     location.hash = '#/';
@@ -536,6 +539,7 @@
   function route() {
     if (!st.user) return;
     const target = parseHash();
+    if (target.view !== 'files' || target.path !== player.dir()) player.stop();
     if (target.view === 'log' && st.user.admin) {
       st.view = 'log';
       renderLog();
@@ -680,25 +684,352 @@
     barHost = h('div', { class: 'bar-host' });
     main.appendChild(barHost);
     renderBar();
+    const playerHost = h('div', { class: 'player-host' });
+    main.appendChild(playerHost);
 
     if (!data.entries.length) {
       main.appendChild(h('div', { class: 'empty' },
         ico('t_folder', 'ft ft-folder big'),
         h('p', { class: 'empty-title', text: S.empty_folder }),
         h('p', { class: 'muted', text: can(P.UPLOAD) ? S.empty_hint_rw : S.empty_hint_ro })));
+      player.mount(playerHost, st.path, data.entries);
       return;
     }
 
     const list = h('div', { class: 'list', role: 'list' });
-    list.appendChild(h('div', { class: 'row list-head', 'aria-hidden': 'true' },
-      h('span', { class: 'c-check' }), h('span', { class: 'c-icon' }),
+    const headCell = h('span', { class: 'c-check' });
+    headCheck = null;
+    if ((can(P.MOVE) || can(P.DELETE)) && selectableEntries().length) {
+      headCheck = h('input', { class: 'check', type: 'checkbox', title: S.select_all, 'aria-label': S.select_all });
+      headCheck.addEventListener('change', function () {
+        if (headCheck.checked) selectableEntries().forEach(function (e) { st.sel.add(e.name); });
+        else st.sel.clear();
+        applySelection();
+      });
+      headCell.appendChild(headCheck);
+    }
+    list.appendChild(h('div', { class: 'row list-head' },
+      headCell, h('span', { class: 'c-icon' }),
       h('span', { class: 'c-name', text: S.col_name }),
       h('span', { class: 'c-size', text: S.col_size }),
       h('span', { class: 'c-date', text: S.col_date }),
       h('span', { class: 'c-more' })));
     data.entries.forEach(function (entry) { list.appendChild(renderRow(entry)); });
     main.appendChild(list);
+    syncHeadCheck();
+    player.mount(playerHost, st.path, data.entries);
   }
+
+  // The checkbox in the list header: ticks or clears every row at once.
+  let headCheck = null;
+
+  // Everything that can be ticked: the permanent folder cannot.
+  function selectableEntries() {
+    return st.listing.entries.filter(function (e) { return !isProtected(st.path, e); });
+  }
+
+  function syncHeadCheck() {
+    if (!headCheck) return;
+    const all = selectableEntries();
+    const chosen = all.filter(function (e) { return st.sel.has(e.name); }).length;
+    headCheck.checked = all.length > 0 && chosen === all.length;
+    headCheck.indeterminate = chosen > 0 && chosen < all.length;
+  }
+
+  // Brings the rows, the header checkbox and the bar in line with st.sel.
+  function applySelection() {
+    document.querySelectorAll('.list .row[data-name]').forEach(function (row) {
+      const on = st.sel.has(row.dataset.name);
+      row.classList.toggle('selected', on);
+      const box = row.querySelector('.check');
+      if (box) box.checked = on;
+    });
+    syncHeadCheck();
+    renderBar();
+  }
+
+  // ------------------------------------------------------------ audio player
+  // Shown above the list of a folder that holds audio files (a stray text
+  // file or two does not matter). The <audio> element lives outside the page,
+  // so redrawing the list does not interrupt the sound. The place where a
+  // person stopped is kept on the server per person, not in the browser.
+
+  const PLAYER_MAX_OTHER = 2;   // files of other kinds tolerated in an "audio folder"
+  const PLAYER_SAVE_MS = 10000; // how often the position is sent while playing
+
+  const player = (function () {
+    const audio = new Audio();
+    audio.preload = 'metadata';
+    let dir = null;      // folder the player belongs to; null while it is off
+    let tracks = [];     // audio entries in the order of the list
+    let index = 0;
+    let startAt = 0;     // second to jump to once the file is loaded
+    let touched = false; // the person played or moved something: worth saving
+    let lastSave = 0;
+    let ui = null;       // elements of the card that is on the page now
+    let seeking = false;
+    let failed = false;
+    let askToken = 0;
+
+    function current() {
+      return tracks[index] || null;
+    }
+
+    function trackTitle(entry) {
+      return entry.title || entry.name.replace(/\.[^.]+$/, '');
+    }
+
+    function clock(seconds) {
+      if (!isFinite(seconds) || seconds < 0) return '–:––';
+      const total = Math.floor(seconds);
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor((total % 3600) / 60);
+      const two = function (n) { return ('0' + n).slice(-2); };
+      return (hours ? hours + ':' + two(minutes) : minutes) + ':' + two(total % 60);
+    }
+
+    function position() {
+      return startAt > 0 ? startAt : (audio.currentTime || 0);
+    }
+
+    function isPlaying() {
+      return !audio.paused && !audio.ended;
+    }
+
+    function paint() {
+      if (!ui) return;
+      const entry = current();
+      const playing = isPlaying();
+      ui.title.textContent = entry ? trackTitle(entry) : '';
+      ui.count.textContent = t('player_count', { n: index + 1, total: tracks.length });
+      ui.play.textContent = '';
+      ui.play.appendChild(ico(playing ? 'pause' : 'play'));
+      ui.play.title = playing ? S.player_pause : S.player_play;
+      ui.play.setAttribute('aria-label', ui.play.title);
+      ui.prev.disabled = index === 0 && position() < 1;
+      ui.next.disabled = index >= tracks.length - 1;
+      const duration = audio.duration;
+      const known = isFinite(duration) && duration > 0;
+      if (!seeking) {
+        ui.seek.max = String(known ? Math.floor(duration) : Math.max(1, Math.ceil(position())));
+        ui.seek.value = String(Math.floor(position()));
+        ui.time.textContent = clock(position()) + ' / ' + clock(known ? duration : NaN);
+      }
+      ui.note.textContent = failed ? S.player_error : '';
+    }
+
+    function markRow() {
+      const name = dir !== null && dir === st.path && current() ? current().name : null;
+      document.querySelectorAll('.list .row[data-name]').forEach(function (row) {
+        row.classList.toggle('playing', row.dataset.name === name);
+      });
+    }
+
+    function mediaInfo() {
+      const entry = current();
+      if (!entry || !('mediaSession' in navigator) || !window.MediaMetadata) return;
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: trackTitle(entry),
+        album: dir ? dir.split('/').pop() : S.root_name,
+      });
+    }
+
+    function load(i, second, autoplay) {
+      index = i;
+      startAt = second > 0 ? second : 0;
+      failed = false;
+      const entry = current();
+      if (!entry) return;
+      audio.src = fileUrl(joinPath(dir, entry.name));
+      if (autoplay) audio.play().catch(function () { /* shown by the error event */ });
+      paint();
+      markRow();
+      mediaInfo();
+    }
+
+    // `leaving` uses a beacon: the only request a closing page still sends.
+    function save(leaving) {
+      const entry = current();
+      if (dir === null || !entry || !touched) return;
+      lastSave = Date.now();
+      const body = { dir: dir, file: entry.name, position: Math.floor(position()) };
+      if (leaving && navigator.sendBeacon) {
+        navigator.sendBeacon('/api/listen', new Blob([JSON.stringify(body)], { type: 'application/json' }));
+      } else {
+        api('POST', '/api/listen', body).catch(function () { /* the next save will do */ });
+      }
+    }
+
+    function toggle() {
+      touched = true;
+      if (audio.paused) audio.play().catch(function () { /* shown by the error event */ });
+      else audio.pause();
+    }
+
+    function goPrev() {
+      touched = true;
+      const playing = isPlaying();
+      // Like every player: first back to the start of the file, then one file back.
+      if (position() > 5 || index === 0) load(index, 0, playing);
+      else load(index - 1, 0, playing);
+      save();
+    }
+
+    function goNext() {
+      if (index >= tracks.length - 1) return;
+      touched = true;
+      load(index + 1, 0, isPlaying());
+      save();
+    }
+
+    function seekTo(second) {
+      touched = true;
+      if (audio.readyState === 0) startAt = second;
+      else audio.currentTime = second;
+      paint();
+      save();
+    }
+
+    audio.addEventListener('loadedmetadata', function () {
+      if (startAt > 0) {
+        const second = Math.min(startAt, Math.max(0, audio.duration - 1));
+        startAt = 0;
+        audio.currentTime = second;
+      }
+      paint();
+    });
+    audio.addEventListener('timeupdate', function () {
+      paint();
+      if (isPlaying() && Date.now() - lastSave > PLAYER_SAVE_MS) save();
+    });
+    audio.addEventListener('durationchange', paint);
+    audio.addEventListener('play', paint);
+    audio.addEventListener('pause', function () {
+      paint();
+      if (!audio.ended) save();
+    });
+    audio.addEventListener('ended', function () {
+      if (index < tracks.length - 1) {
+        load(index + 1, 0, true);
+      } else {
+        // The last file is over: next time the folder starts from the top.
+        load(0, 0, false);
+      }
+      save();
+    });
+    audio.addEventListener('error', function () {
+      if (dir === null) return;
+      failed = true;
+      paint();
+    });
+
+    if ('mediaSession' in navigator) {
+      const on = function (action, handler) {
+        try { navigator.mediaSession.setActionHandler(action, handler); } catch (e) { /* not supported */ }
+      };
+      on('play', function () { if (dir !== null) toggle(); });
+      on('pause', function () { if (dir !== null) toggle(); });
+      on('previoustrack', function () { if (dir !== null) goPrev(); });
+      on('nexttrack', function () { if (dir !== null) goNext(); });
+    }
+
+    window.addEventListener('pagehide', function () { save(true); });
+    document.addEventListener('visibilitychange', function () { if (document.hidden) save(true); });
+
+    function buildCard(host) {
+      const play = h('button', { class: 'player-play', type: 'button', onclick: toggle });
+      const prev = h('button', { class: 'icon-btn', type: 'button', title: S.player_prev, 'aria-label': S.player_prev, onclick: goPrev }, ico('skip_prev'));
+      const next = h('button', { class: 'icon-btn', type: 'button', title: S.player_next, 'aria-label': S.player_next, onclick: goNext }, ico('skip_next'));
+      const seek = h('input', { class: 'player-seek', type: 'range', min: '0', max: '1', step: '1', value: '0', 'aria-label': S.player_seek });
+      const title = h('div', { class: 'player-title' });
+      const count = h('div', { class: 'player-count' });
+      const time = h('div', { class: 'player-time' });
+      const note = h('div', { class: 'player-note' });
+      seek.addEventListener('input', function () {
+        seeking = true;
+        time.textContent = clock(Number(seek.value)) + ' / ' + clock(audio.duration);
+      });
+      seek.addEventListener('change', function () {
+        seeking = false;
+        seekTo(Number(seek.value));
+      });
+      host.appendChild(h('div', { class: 'player' },
+        h('div', { class: 'player-buttons' }, prev, play, next),
+        h('div', { class: 'player-body' },
+          h('div', { class: 'player-line' }, title, count),
+          seek,
+          h('div', { class: 'player-line' }, time, note))));
+      ui = { play: play, prev: prev, next: next, seek: seek, title: title, count: count, time: time, note: note };
+    }
+
+    function stop() {
+      if (dir === null) return;
+      save();
+      askToken++;
+      audio.pause();
+      audio.removeAttribute('src');
+      audio.load();
+      dir = null;
+      tracks = [];
+      index = 0;
+      startAt = 0;
+      ui = null;
+      markRow();
+    }
+
+    // Called on every redraw of a folder. Puts the card on the page when the
+    // folder is an "audio folder" and keeps a running playback untouched.
+    function mount(host, path, entries) {
+      const files = entries.filter(function (e) { return !e.dir; });
+      const audios = files.filter(function (e) { return e.kind === 'audio'; });
+      const others = files.length - audios.length;
+      ui = null;
+      seeking = false;
+      if (!audios.length || others > PLAYER_MAX_OTHER || others > audios.length) {
+        if (dir === path) stop();
+        return;
+      }
+      if (dir === path) {
+        const name = current() ? current().name : null;
+        tracks = audios;
+        const i = tracks.findIndex(function (e) { return e.name === name; });
+        buildCard(host);
+        if (i < 0) load(0, 0, false); // the file that was playing is gone
+        else index = i;
+        paint();
+        markRow();
+        return;
+      }
+      stop();
+      dir = path;
+      tracks = audios;
+      touched = false;
+      buildCard(host);
+      load(0, 0, false);
+      const token = ++askToken;
+      api('GET', '/api/listen?dir=' + encodeURIComponent(path)).then(function (saved) {
+        if (token !== askToken || dir !== path || touched || !saved.file) return;
+        const i = tracks.findIndex(function (e) { return e.name === saved.file; });
+        if (i >= 0) load(i, saved.position, false);
+      }, function () { /* no saved place: start from the top */ });
+    }
+
+    return {
+      mount: mount,
+      stop: stop,
+      dir: function () { return dir; },
+      // Plays this file of the open folder; false when the player is not on.
+      playName: function (name) {
+        if (dir === null || dir !== st.path) return false;
+        const i = tracks.findIndex(function (e) { return e.name === name; });
+        if (i < 0) return false;
+        touched = true;
+        if (i === index) toggle();
+        else { load(i, 0, true); save(); }
+        return true;
+      },
+    };
+  })();
 
   function selectedEntries() {
     return st.listing.entries.filter(function (e) { return st.sel.has(e.name); });
@@ -738,24 +1069,41 @@
 
   function clearSelection() {
     st.sel.clear();
-    document.querySelectorAll('.row.selected').forEach(function (row) { row.classList.remove('selected'); });
-    document.querySelectorAll('.row .check').forEach(function (box) { box.checked = false; });
-    renderBar();
+    applySelection();
   }
 
   function renderRow(entry) {
     const path = joinPath(st.path, entry.name);
     const fixed = isProtected(st.path, entry);
     const row = h('div', { class: 'row' + (st.sel.has(entry.name) ? ' selected' : ''), role: 'listitem' });
+    row.dataset.name = entry.name;
 
     const check = h('span', { class: 'c-check' });
     if (!fixed && (can(P.MOVE) || can(P.DELETE))) {
       const box = h('input', { class: 'check', type: 'checkbox', 'aria-label': S.select_item + ': ' + entry.name });
       box.checked = st.sel.has(entry.name);
+      // Shift + click ticks (or clears) everything between this row and the
+      // row clicked before, the way spreadsheets and file managers do.
+      box.addEventListener('mousedown', function (e) { if (e.shiftKey) e.preventDefault(); });
+      box.addEventListener('click', function (e) {
+        const anchor = st.anchor;
+        st.anchor = entry.name;
+        if (!e.shiftKey || !anchor || anchor === entry.name) return;
+        const names = selectableEntries().map(function (x) { return x.name; });
+        const from = names.indexOf(anchor);
+        const to = names.indexOf(entry.name);
+        if (from < 0 || to < 0) return;
+        names.slice(Math.min(from, to), Math.max(from, to) + 1).forEach(function (name) {
+          if (box.checked) st.sel.add(name);
+          else st.sel.delete(name);
+        });
+        applySelection();
+      });
       box.addEventListener('change', function () {
         if (box.checked) st.sel.add(entry.name);
         else st.sel.delete(entry.name);
         row.classList.toggle('selected', box.checked);
+        syncHeadCheck();
         renderBar();
       });
       check.appendChild(box);
@@ -815,6 +1163,8 @@
       openImage(entry);
     } else if (entry.kind === 'video') {
       openVideo(entry);
+    } else if (entry.kind === 'audio' && player.playName(entry.name)) {
+      // played by the player above the list
     } else if (entry.kind === 'text' || entry.kind === 'code' || entry.kind === 'pdf' || entry.kind === 'audio') {
       window.open(fileUrl(path), '_blank', 'noopener');
     } else {
@@ -1257,8 +1607,10 @@
       item.row.classList.add('active');
       const xhr = new XMLHttpRequest();
       item.xhr = xhr;
+      item.id = randomId();
       xhr.open('PUT', '/api/upload?dir=' + encodeURIComponent(item.dir) +
-        '&name=' + encodeURIComponent(item.file.name) + '&mtime=' + (item.file.lastModified || 0));
+        '&name=' + encodeURIComponent(item.file.name) +
+        '&mtime=' + Math.max(0, Math.floor(item.file.lastModified || 0)) + '&id=' + item.id);
       xhr.upload.addEventListener('progress', function (e) {
         if (!e.lengthComputable) return;
         item.sent = e.loaded;
@@ -1288,11 +1640,19 @@
       xhr.send(item.file);
     }
 
-    // A broken upload has two very different causes and the browser reports
-    // both the same way. Reading the first and the last byte of the file again
-    // tells them apart: a file the browser can no longer read (a phone attached
-    // by cable, a removed drive, a file changed meanwhile) fails here, a lost
-    // connection does not.
+    function randomId() {
+      const bytes = new Uint8Array(12);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+    }
+
+    // The browser reports every broken upload the same way ("error"), also
+    // when the server refused the file and answered: an answer sent while the
+    // file is still going out is lost. So the cause is worked out here:
+    // 1. read the first and the last byte of the file again: a file the
+    //    browser can no longer read (a phone attached by cable, a removed
+    //    drive) fails, a lost connection does not;
+    // 2. tell the server what was seen and ask what it knows about the upload.
     function explainBreak(item) {
       const file = item.file;
       const size = file.size;
@@ -1305,11 +1665,23 @@
       } catch (e) {
         probe = Promise.reject(e);
       }
-      probe.then(function () {
-        finish(item, 'error', t('upload_lost', { percent: percent }));
-      }, function () {
-        finish(item, 'error', t('upload_unreadable', { percent: percent }));
-      });
+      probe.then(function () { return true; }, function () { return false; }).then(function (readable) {
+        const report = {
+          id: item.id, name: file.name, size: size, sent: item.sent || 0,
+          readable: readable, mtime: file.lastModified || 0,
+        };
+        return api('POST', '/api/upload-failed', report).then(function (reply) {
+          if (reply.error && reply.error !== 'upload_aborted') {
+            // The server refused the file: show its reason.
+            return S.errors[reply.error] || S.errors.upload_failed;
+          }
+          if (!readable) return t('upload_unreadable', { percent: percent });
+          if (reply.known) return t('upload_lost', { percent: percent });
+          return t('upload_not_received', { percent: percent });
+        }, function () {
+          return readable ? t('upload_no_server', { percent: percent }) : t('upload_unreadable', { percent: percent });
+        });
+      }).then(function (text) { finish(item, 'error', text); });
     }
 
     function finish(item, status, text) {
@@ -1371,6 +1743,7 @@
   })();
 
   // Drag files from the desktop onto the page.
+  const DROP_IDLE_MS = 1500;
   (function () {
     let depth = 0;
     let zone = null;
@@ -1385,7 +1758,18 @@
 
     function hide() {
       depth = 0;
+      clearTimeout(watchdog);
       if (zone) zone.hidden = true;
+    }
+
+    // The browser keeps sending "dragover" while something is dragged over
+    // the page. When they stop and neither "drop" nor "dragleave" came (a
+    // file dragged from a phone on a cable that Windows failed to hand over,
+    // a drag cancelled by a system dialog), the overlay would stay forever.
+    let watchdog = 0;
+    function alive() {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(hide, DROP_IDLE_MS);
     }
 
     window.addEventListener('dragenter', function (e) {
@@ -1398,12 +1782,14 @@
         document.body.appendChild(zone);
       }
       zone.hidden = false;
+      alive();
     });
     window.addEventListener('dragover', function (e) {
       if (!hasFiles(e)) return;
       // Without this the browser would open the dropped file instead.
       e.preventDefault();
       e.dataTransfer.dropEffect = ready() && can(P.UPLOAD) ? 'copy' : 'none';
+      if (zone && !zone.hidden) alive();
     });
     window.addEventListener('dragleave', function (e) {
       if (!hasFiles(e)) return;
@@ -1438,6 +1824,7 @@
       }
       if (skipped) toast(S.drop_folders_skipped, 'error');
       if (files.length) uploads.add(files, st.path);
+      else if (!skipped) toast(S.drop_no_files, 'error');
     });
   })();
 

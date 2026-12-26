@@ -44,7 +44,14 @@ fn router(state: Shared) -> Router {
         .route("/api/meta", post(api::set_meta))
         .route("/api/probe", get(api::probe))
         .route("/api/link", get(api::link))
-        .route("/api/upload", put(files::upload).layer(DefaultBodyLimit::disable()))
+        .route(
+            "/api/upload",
+            put(files::upload)
+                .layer(DefaultBodyLimit::disable())
+                .layer(middleware::from_fn_with_state(state.clone(), files::watch_upload)),
+        )
+        .route("/api/upload-failed", post(files::upload_failed))
+        .route("/api/listen", get(api::listen_get).post(api::listen_set))
         .route("/api/admin/users", get(api::users_list).post(api::user_create))
         .route("/api/admin/users/{id}", post(api::user_update).delete(api::user_delete))
         .route("/api/admin/settings", get(api::settings_get).post(api::settings_set))

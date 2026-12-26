@@ -405,6 +405,59 @@ pub async fn set_meta(
     Ok(ok())
 }
 
+#[derive(Deserialize)]
+pub struct ListenQuery {
+    #[serde(default)]
+    dir: String,
+}
+
+/// `GET /api/listen?dir=..`: where the signed-in person stopped listening
+/// in this folder. Every person has their own position, on any device.
+pub async fn listen_get(
+    State(state): State<Shared>,
+    user: Principal,
+    Query(query): Query<ListenQuery>,
+) -> ApiResult<Json<Value>> {
+    let dir = clean_rel(&query.dir)?;
+    let found = db::get_listen(&state.db(), &user.who(), &dir)?;
+    Ok(Json(match found {
+        Some((file, position)) => json!({ "file": file, "position": position }),
+        None => json!({ "file": null, "position": 0 }),
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct ListenBody {
+    #[serde(default)]
+    dir: String,
+    file: String,
+    #[serde(default)]
+    position: f64,
+}
+
+/// `POST /api/listen`: remembers the file and the second. Needs no rights
+/// beyond being signed in: it is the person's own bookmark, not a change
+/// of the files.
+pub async fn listen_set(
+    State(state): State<Shared>,
+    user: Principal,
+    Json(body): Json<ListenBody>,
+) -> ApiResult<Json<Value>> {
+    let dir = clean_rel(&body.dir)?;
+    if !valid_name(&body.file) {
+        return Err(ApiError::bad("bad_name"));
+    }
+    if !body.position.is_finite() || body.position < 0.0 {
+        return Err(ApiError::bad("bad_request"));
+    }
+    let root = state.root()?;
+    if !abs(&root, &dir).join(&body.file).is_file() {
+        return Err(ApiError::not_found());
+    }
+    db::set_listen(&state.db(), &user.who(), &dir, &body.file, body.position)?;
+    Ok(ok())
+}
+
 /// Looks into the beginning of a file to say what it really is.
 /// Used by the "i" button of files with an unknown type.
 pub async fn probe(

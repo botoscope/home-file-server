@@ -114,6 +114,8 @@ pub fn cookie_token(headers: &HeaderMap) -> Option<String> {
 #[derive(Debug, Clone)]
 pub struct Principal {
     pub session_id: i64,
+    /// Row id of the user; the administrator has none.
+    pub user_id: Option<i64>,
     pub name: String,
     pub is_admin: bool,
     pub perms: u32,
@@ -140,6 +142,15 @@ impl Principal {
         }
     }
 
+    /// Key of this person's own data (listening positions). It is the row
+    /// id and not the name, so a renamed user keeps the data.
+    pub fn who(&self) -> String {
+        match self.user_id {
+            Some(id) if !self.is_admin => format!("u{id}"),
+            _ => "admin".to_string(),
+        }
+    }
+
     /// Name written to the journal.
     pub fn actor(&self) -> &str {
         if self.is_admin {
@@ -162,13 +173,14 @@ pub fn from_headers(state: &AppState, headers: &HeaderMap) -> Option<Principal> 
     let token = cookie_token(headers)?;
     let row = db::find_session(&state.db(), &token_hash(&token)).ok()??;
     if row.is_admin {
-        return Some(Principal { session_id: row.id, name: String::new(), is_admin: true, perms: P_ALL });
+        return Some(Principal { session_id: row.id, user_id: None, name: String::new(), is_admin: true, perms: P_ALL });
     }
     // A session whose user was deleted is gone with the user (cascade),
     // but stay on the safe side.
-    row.user_id?;
+    let user_id = row.user_id?;
     Some(Principal {
         session_id: row.id,
+        user_id: Some(user_id),
         name: row.name?,
         is_admin: false,
         perms: row.perms.unwrap_or(0) & P_ALL,

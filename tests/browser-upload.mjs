@@ -100,6 +100,9 @@ try {
   }
   const { root } = await send('DOM.getDocument');
   const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[type=file]' });
+  // WAIT_BEFORE_MS gives an outside script time to change something (remove
+  // the folder, for example) after the page is open and before the upload.
+  await sleep(Number(process.env.WAIT_BEFORE_MS ?? 0));
   const started = Date.now();
   await send('DOM.setFileInputFiles', { nodeId, files });
 

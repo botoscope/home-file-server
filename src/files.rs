@@ -5,16 +5,20 @@ use std::collections::HashSet;
 use std::io::{self, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Path as UrlPath, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path as UrlPath, Query, Request, State};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
     CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, RANGE,
     X_CONTENT_TYPE_OPTIONS,
 };
+use axum::http::header::USER_AGENT;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use futures_util::StreamExt;
@@ -26,7 +30,7 @@ use tokio_util::io::ReaderStream;
 
 use crate::auth::{self, Principal, P_UPLOAD};
 use crate::db;
-use crate::error::{ApiError, ApiResult};
+use crate::error::{ApiError, ApiResult, ErrorCode};
 use crate::state::{random_bytes, to_hex, AppState, Shared};
 use crate::types::{self, Kind};
 
@@ -232,7 +236,10 @@ pub struct UploadQuery {
     dir: String,
     name: String,
     /// Last-modified time of the original file, milliseconds since the epoch.
-    mtime: Option<u64>,
+    /// Kept as text: a strange value must not make the whole upload fail.
+    mtime: Option<String>,
+    /// Made up by the page, to ask later why this upload failed.
+    id: Option<String>,
 }
 
 /// Removes the temporary file if the upload does not finish, including the
@@ -251,11 +258,15 @@ impl Drop for TempGuard {
 /// has arrived, whichever way the request ends (an error in the body stream
 /// or the request being dropped together with a closed connection).
 struct UploadNote {
+    state: Shared,
+    trace: UploadTrace,
+    id: Option<String>,
     name: String,
     who: String,
     from: IpAddr,
     expected: Option<u64>,
     received: u64,
+    code: &'static str,
     reason: String,
     finished: bool,
 }
@@ -278,7 +289,109 @@ impl Drop for UploadNote {
             expected,
             self.reason
         );
+        self.trace.0.store(true, Ordering::Relaxed);
+        if let Some(id) = &self.id {
+            self.state.note_upload_failure(id, self.code, self.received);
+        }
     }
+}
+
+/// Set by the upload handler once it has written its own log line, so that
+/// the middleware around it does not write a second one.
+#[derive(Clone, Default)]
+pub struct UploadTrace(Arc<AtomicBool>);
+
+#[derive(Deserialize)]
+pub struct WatchQuery {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    id: String,
+}
+
+/// Text from a client made safe for one line of the log.
+fn log_text(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
+}
+
+/// Wraps the upload route. A request refused before the body is read (no
+/// rights, bad name, folder gone, broken query) is answered while the browser
+/// is still sending the file, and the browser then reports a network error
+/// instead of the answer. So the refusal is logged and remembered here.
+pub async fn watch_upload(
+    State(state): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let (name, id) = match Query::<WatchQuery>::try_from_uri(request.uri()) {
+        Ok(Query(q)) => (q.name, q.id),
+        Err(_) => (String::new(), String::new()),
+    };
+    let trace = UploadTrace::default();
+    request.extensions_mut().insert(trace.clone());
+    let response = next.run(request).await;
+    if response.status() != StatusCode::OK && !trace.0.load(Ordering::Relaxed) {
+        let code = response.extensions().get::<ErrorCode>().map(|c| c.0).unwrap_or("bad_request");
+        crate::log_warn!(
+            "upload of \"{}\" from {} refused: {} ({})",
+            log_text(&name),
+            addr.ip(),
+            code,
+            response.status()
+        );
+        state.note_upload_failure(&id, code, 0);
+    }
+    response
+}
+
+#[derive(Deserialize)]
+pub struct UploadReport {
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    size: f64,
+    #[serde(default)]
+    sent: f64,
+    #[serde(default)]
+    readable: bool,
+    #[serde(default)]
+    mtime: f64,
+}
+
+/// `POST /api/upload-failed`: the page tells what it saw of a broken upload
+/// (written to the log) and learns what the server knows about it.
+pub async fn upload_failed(
+    State(state): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    user: Principal,
+    headers: HeaderMap,
+    Json(report): Json<UploadReport>,
+) -> Json<Value> {
+    let known = state.upload_failure(&report.id);
+    let server_side = match known {
+        Some((code, received)) => format!("{code}, {received} bytes received"),
+        None => "this upload never reached the server".to_string(),
+    };
+    let browser = headers.get(USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+    crate::log_warn!(
+        "page report by {} from {}: upload of \"{}\" broke at {} of {} bytes, file still readable: {}, file time: {}; server side: {}; browser: {}",
+        user.actor(),
+        addr.ip(),
+        log_text(&report.name),
+        report.sent as u64,
+        report.size as u64,
+        if report.readable { "yes" } else { "no" },
+        report.mtime as i64,
+        server_side,
+        log_text(browser)
+    );
+    Json(json!({
+        "known": known.is_some(),
+        "error": known.map(|k| k.0),
+        "received": known.map(|k| k.1),
+    }))
 }
 
 /// `PUT /api/upload?dir=..&name=..` with the raw file as the body.
@@ -287,6 +400,7 @@ impl Drop for UploadNote {
 pub async fn upload(
     State(state): State<Shared>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(trace): Extension<UploadTrace>,
     user: Principal,
     Query(query): Query<UploadQuery>,
     headers: HeaderMap,
@@ -315,6 +429,9 @@ pub async fn upload(
     let mut writer = BufWriter::with_capacity(UPLOAD_BUFFER, file);
 
     let mut note = UploadNote {
+        state: state.clone(),
+        trace,
+        id: query.id.clone(),
         name: query.name.clone(),
         who: user.actor().to_string(),
         from: addr.ip(),
@@ -323,6 +440,7 @@ pub async fn upload(
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse().ok()),
         received: 0,
+        code: "upload_aborted",
         reason: "the browser closed the connection".to_string(),
         finished: false,
     };
@@ -339,14 +457,18 @@ pub async fn upload(
         };
         if let Err(e) = writer.write_all(&chunk).await {
             note.reason = format!("writing to the disk failed ({e})");
-            return Err(e.into());
+            let error = ApiError::from(e);
+            note.code = error.code;
+            return Err(error);
         }
         total += chunk.len() as u64;
         note.received = total;
     }
     if let Err(e) = writer.flush().await {
         note.reason = format!("writing to the disk failed ({e})");
-        return Err(e.into());
+        let error = ApiError::from(e);
+        note.code = error.code;
+        return Err(error);
     }
     if note.expected.is_some_and(|expected| expected != total) {
         note.reason = "the body is shorter than announced".to_string();
@@ -356,7 +478,8 @@ pub async fn upload(
     let file = writer.into_inner().into_std().await;
 
     let name = query.name.clone();
-    let mtime = query.mtime;
+    // A missing, negative or otherwise odd time simply leaves "now" on the file.
+    let mtime = query.mtime.as_deref().and_then(|v| v.parse::<u64>().ok()).filter(|ms| *ms > 0);
     let temp_for_task = temp.clone();
     let final_name = tokio::task::spawn_blocking(move || -> io::Result<String> {
         if let Some(ms) = mtime {
