@@ -113,7 +113,8 @@ try {
   await sleep(4000);
   await shot('upload-in-progress.png');
   console.log('in progress:', JSON.stringify(await evaluate(readPanel)));
-  if (throttle > 0) {
+  // KEEP_THROTTLE=1 leaves the limit on, to have time to break the upload from outside.
+  if (throttle > 0 && process.env.KEEP_THROTTLE !== '1') {
     await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   }
 

@@ -3,11 +3,12 @@
 
 use std::collections::HashSet;
 use std::io::{self, SeekFrom};
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::extract::{ConnectInfo, Path as UrlPath, Query, State};
 use axum::http::header::{
     ACCEPT_RANGES, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_RANGE,
     CONTENT_SECURITY_POLICY, CONTENT_TYPE, ETAG, IF_NONE_MATCH, IF_RANGE, RANGE,
@@ -246,13 +247,49 @@ impl Drop for TempGuard {
     }
 }
 
+/// Leaves a line in the server log when an upload ends before the whole file
+/// has arrived, whichever way the request ends (an error in the body stream
+/// or the request being dropped together with a closed connection).
+struct UploadNote {
+    name: String,
+    who: String,
+    from: IpAddr,
+    expected: Option<u64>,
+    received: u64,
+    reason: String,
+    finished: bool,
+}
+
+impl Drop for UploadNote {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let expected = match self.expected {
+            Some(n) => n.to_string(),
+            None => "an unknown number".to_string(),
+        };
+        crate::log_warn!(
+            "upload of \"{}\" by {} from {} stopped at {} of {} bytes: {}",
+            self.name,
+            self.who,
+            self.from,
+            self.received,
+            expected,
+            self.reason
+        );
+    }
+}
+
 /// `PUT /api/upload?dir=..&name=..` with the raw file as the body.
 /// The body is written to disk as it arrives; nothing is buffered in memory
 /// beyond a 1 MiB write buffer, so the size of the file does not matter.
 pub async fn upload(
     State(state): State<Shared>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     user: Principal,
     Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
     body: Body,
 ) -> ApiResult<Json<Value>> {
     user.require(P_UPLOAD)?;
@@ -277,14 +314,45 @@ pub async fn upload(
         .await?;
     let mut writer = BufWriter::with_capacity(UPLOAD_BUFFER, file);
 
+    let mut note = UploadNote {
+        name: query.name.clone(),
+        who: user.actor().to_string(),
+        from: addr.ip(),
+        expected: headers
+            .get(CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok()),
+        received: 0,
+        reason: "the browser closed the connection".to_string(),
+        finished: false,
+    };
+
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|_| ApiError::bad("upload_aborted"))?;
-        writer.write_all(&chunk).await?;
+        let chunk = match chunk {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                note.reason = format!("the browser stopped sending ({e})");
+                return Err(ApiError::bad("upload_aborted"));
+            }
+        };
+        if let Err(e) = writer.write_all(&chunk).await {
+            note.reason = format!("writing to the disk failed ({e})");
+            return Err(e.into());
+        }
         total += chunk.len() as u64;
+        note.received = total;
     }
-    writer.flush().await?;
+    if let Err(e) = writer.flush().await {
+        note.reason = format!("writing to the disk failed ({e})");
+        return Err(e.into());
+    }
+    if note.expected.is_some_and(|expected| expected != total) {
+        note.reason = "the body is shorter than announced".to_string();
+        return Err(ApiError::bad("upload_aborted"));
+    }
+    note.finished = true;
     let file = writer.into_inner().into_std().await;
 
     let name = query.name.clone();

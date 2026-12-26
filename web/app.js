@@ -1261,6 +1261,7 @@
         '&name=' + encodeURIComponent(item.file.name) + '&mtime=' + (item.file.lastModified || 0));
       xhr.upload.addEventListener('progress', function (e) {
         if (!e.lengthComputable) return;
+        item.sent = e.loaded;
         const percent = e.total ? Math.floor((e.loaded / e.total) * 100) : 100;
         item.bar.style.width = percent + '%';
         const speed = speedOf(item, e.loaded);
@@ -1282,9 +1283,33 @@
           finish(item, 'error', S.errors[code] || S.errors.upload_failed);
         }
       });
-      xhr.addEventListener('error', function () { finish(item, 'error', S.errors.upload_aborted); });
+      xhr.addEventListener('error', function () { explainBreak(item); });
       xhr.addEventListener('abort', function () { finish(item, 'canceled', S.upload_canceled); });
       xhr.send(item.file);
+    }
+
+    // A broken upload has two very different causes and the browser reports
+    // both the same way. Reading the first and the last byte of the file again
+    // tells them apart: a file the browser can no longer read (a phone attached
+    // by cable, a removed drive, a file changed meanwhile) fails here, a lost
+    // connection does not.
+    function explainBreak(item) {
+      const file = item.file;
+      const size = file.size;
+      const percent = size ? Math.floor(((item.sent || 0) / size) * 100) : 0;
+      let probe;
+      try {
+        probe = file.slice(0, 1).arrayBuffer().then(function () {
+          return size > 1 ? file.slice(size - 1).arrayBuffer() : null;
+        });
+      } catch (e) {
+        probe = Promise.reject(e);
+      }
+      probe.then(function () {
+        finish(item, 'error', t('upload_lost', { percent: percent }));
+      }, function () {
+        finish(item, 'error', t('upload_unreadable', { percent: percent }));
+      });
     }
 
     function finish(item, status, text) {
