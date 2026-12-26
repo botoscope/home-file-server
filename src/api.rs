@@ -10,7 +10,7 @@ use axum::http::header::SET_COOKIE;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -29,6 +29,9 @@ const MAX_TITLE: usize = 200;
 const MAX_DESCRIPTION: usize = 5000;
 const MAX_USER_NAME: usize = 50;
 const MAX_SECRET: usize = 128;
+
+/// Characters left as they are in a path segment of a direct link.
+const LINK_SET: &AsciiSet = &NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_').remove(b'~');
 
 fn ok() -> Json<Value> {
     Json(json!({ "ok": true }))
@@ -444,7 +447,7 @@ pub async fn link(
     }
     let encoded: Vec<String> = rel
         .split('/')
-        .map(|part| utf8_percent_encode(part, NON_ALPHANUMERIC).to_string())
+        .map(|part| utf8_percent_encode(part, LINK_SET).to_string())
         .collect();
     let signature = auth::link_signature(&state, user.session_id, &rel);
     Ok(Json(json!({
