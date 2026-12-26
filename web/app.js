@@ -1990,6 +1990,7 @@
       if (item.action === 'upload') return fmtSize(item.detail);
       if (item.action === 'delete' && item.detail === 'dir') return S.log_folder;
       if (item.action === 'agent_add' || item.action === 'agent_remove') return item.detail;
+      if (item.action === 'mailbox_on' || item.action === 'mailbox_off') return item.detail;
       if (item.action === 'mkdir' && item.detail) return t('log_shown_as', { name: item.detail });
       return '';
     }
@@ -2139,7 +2140,7 @@
 
     // Keys for programs (Claude Code)
     const keysHost = h('div', { class: 'users' });
-    main.appendChild(h('section', { class: 'card section' },
+    main.appendChild(h('section', { class: 'card section keys-section' },
       h('div', { class: 'section-head' },
         h('h2', { text: S.keys_title }),
         h('button', { class: 'btn primary', type: 'button', onclick: function () { keyDialog(loadKeys); } },
@@ -2169,6 +2170,110 @@
       });
     }
     loadKeys();
+    mailboxSection(main, config.mailbox);
+  }
+
+  // The mailbox: an agent on the internet leaves letters on a trusted
+  // server, this server comes by for them. Off until the administrator
+  // enters the address and the key.
+  function mailboxSection(main, box) {
+    const on = h('input', { class: 'check', type: 'checkbox' });
+    on.checked = box.on;
+    const url = h('input', { class: 'input', type: 'url', value: box.url, maxlength: '300', autocomplete: 'off', spellcheck: 'false', autocapitalize: 'none', placeholder: 'https://' });
+    const key = h('input', { class: 'input', type: 'password', maxlength: '200', autocomplete: 'new-password', placeholder: box.key_set ? S.mailbox_key_saved : '' });
+    const every = h('input', { class: 'input short-input', type: 'number', min: '1', max: '3600', step: '1', value: String(box.every) });
+    const name = h('input', { class: 'input', type: 'text', maxlength: '40', autocomplete: 'off', value: box.name });
+    const rights = h('select', { class: 'input' },
+      h('option', { value: '0', text: S.rights_ro }),
+      h('option', { value: '1', text: S.keys_rights_rw }));
+    // Before the first set-up the usual case is offered: an agent that
+    // delivers files. Nothing is allowed until the form is saved.
+    rights.value = box.write || !box.key_set ? '1' : '0';
+    const stateEl = h('p', { class: 'mailbox-state' });
+    const errorEl = h('div', { class: 'form-error', role: 'alert' });
+    const save = h('button', { class: 'btn primary', type: 'submit', text: S.save });
+    const check = h('button', { class: 'btn', type: 'button', text: S.mailbox_check });
+
+    function showState(now) {
+      box = now;
+      let text = S.mailbox_state_off;
+      let cls = 'off';
+      if (box.state === 'ok') {
+        text = t('mailbox_state_ok', { when: fmtDate(box.last_ok) });
+        cls = 'ok';
+      } else if (box.state === 'error' && box.last_error) {
+        text = t('mailbox_state_error', { why: S.errors[box.last_error.code] || S.errors.unknown });
+        cls = 'error';
+      } else if (box.on && box.url && box.key_set) {
+        text = S.mailbox_state_waiting;
+      }
+      stateEl.textContent = text;
+      stateEl.className = 'mailbox-state ' + cls;
+      check.disabled = !(box.url && box.key_set);
+      key.placeholder = box.key_set ? S.mailbox_key_saved : '';
+    }
+    showState(box);
+
+    // The connection is made a moment after saving: look again shortly.
+    let refresh = null;
+    function watch(times) {
+      clearTimeout(refresh);
+      if (!times) return;
+      refresh = setTimeout(async function () {
+        if (st.view !== 'settings' || !stateEl.isConnected) return;
+        try {
+          showState((await api('GET', '/api/admin/settings')).mailbox);
+        } catch (e) { /* the next look may work */ }
+        watch(times - 1);
+      }, 2000);
+    }
+
+    const form = h('form', { novalidate: true },
+      h('label', { class: 'private-row' }, on, h('span', { class: 'private-text' }, h('span', { class: 'private-title', text: S.mailbox_on }))),
+      field(S.mailbox_url, url, S.mailbox_url_hint),
+      field(S.mailbox_key, key, S.mailbox_key_hint),
+      h('div', { class: 'field-pair' },
+        field(S.mailbox_every, every, S.mailbox_every_hint),
+        field(S.mailbox_name, name, S.mailbox_name_hint)),
+      field(S.mailbox_rights, rights, S.mailbox_rights_hint),
+      errorEl,
+      h('div', { class: 'form-actions' }, save, check));
+    form.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      save.disabled = true;
+      errorEl.textContent = '';
+      try {
+        const answer = await api('POST', '/api/admin/mailbox', {
+          on: on.checked, url: url.value, key: key.value, every: parseInt(every.value, 10) || 0,
+          name: name.value, write: rights.value === '1',
+        });
+        key.value = '';
+        url.value = answer.mailbox.url;
+        name.value = answer.mailbox.name;
+        showState(answer.mailbox);
+        toast(S.saved);
+        watch(4);
+      } catch (err) {
+        errorEl.textContent = errText(err);
+      }
+      save.disabled = false;
+    });
+    check.addEventListener('click', async function () {
+      check.disabled = true;
+      errorEl.textContent = '';
+      try {
+        await api('POST', '/api/admin/mailbox/check');
+        toast(S.mailbox_check_ok);
+      } catch (err) {
+        errorEl.textContent = errText(err);
+      }
+      check.disabled = false;
+    });
+    main.appendChild(h('section', { class: 'card section mailbox-section' },
+      h('h2', { text: S.mailbox_title }),
+      h('p', { class: 'field-hint', text: S.mailbox_hint }),
+      stateEl,
+      form));
   }
 
   function keyDialog(after) {

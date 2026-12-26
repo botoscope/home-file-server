@@ -150,6 +150,28 @@ a device a local name of your own.
   `tools/backup.mjs` (it encodes names itself) or percent-encode the name.
 - **The script cannot find `f.local`:** set the environment variable `HOME_SERVER_URL` to the address with numbers.
 
+## Mailbox for an agent
+
+The status line of the section **Settings → Mailbox for an agent** says what is wrong.
+
+- **"The mailbox does not answer at this address."** Open `<address>/help` in a browser on the same computer: it must
+  show the text of the protocol. If it does not, the service is not running on the server
+  (`systemctl status fserver-mailbox`), the reverse proxy does not pass the path on, or the address has a typo. If the
+  browser shows it and the server still cannot connect, a firewall or antivirus on the computer blocks outgoing
+  requests of `fserver.exe`.
+- **"The mailbox refused the key."** The settings need the key of the *home server* (it starts with `fmh_`), not the
+  key of the agent (`fma_`). After `fserver-mailbox new-key home` the service must be restarted, and the new key
+  entered here.
+- **"This address answers, but not like a mailbox."** The address points at another site or at a wrong path. With a
+  proxy path like `/mailbox/` the address is `https://example.com/mailbox`.
+- **Connected, but the agent gets no answers.** Ask the mailbox from the agent's side:
+  `curl -H "Authorization: Bearer <agent key>" <address>/v1/status`. `home_online` must be `true`. Letters in the
+  state `failed` say why in `error.message`; `forbidden` means the agent is set to "Read only" in the settings.
+- **Large files fail.** The reverse proxy has its own limits: for nginx see `client_max_body_size` and the timeouts
+  in [mailbox/README.md](../mailbox/README.md). The mailbox itself takes files up to `max_file_mb` (2 GB by default).
+- The log of the home server (`fserver.log` next to the program) has a line for every letter:
+  `mailbox: letter <id> (<command>) done` or `refused: <code>`. The key is never written there.
+
 ## What to collect before asking for help
 
 On the server computer, in PowerShell:

@@ -131,7 +131,7 @@ impl IntoResponse for AgentError {
 type AgentResult = Result<Json<Value>, AgentError>;
 
 /// The server's short error codes in words a program can act on.
-fn explain(code: &str) -> &'static str {
+pub(crate) fn explain(code: &str) -> &'static str {
     match code {
         "auth" => "The key is missing, wrong or was destroyed by the administrator. Do not retry; ask the user for a new key file.",
         "forbidden" => "This key is read only: the administrator did not allow creating anything. Do not retry; tell the user.",
@@ -175,6 +175,12 @@ fn agent(state: &Shared, headers: &HeaderMap) -> Result<Agent, AgentError> {
         .map(str::trim)
         .filter(|key| key.starts_with(KEY_PREFIX) && key.len() <= 200)
         .ok_or_else(ApiError::auth)?;
+    // Letters from the mailbox come in through this same door, with a key
+    // that lives in memory only and the rights set for the mailbox.
+    if state.mailbox.is_own_key(key) {
+        let cfg = crate::mailbox::Config::load(&state.db());
+        return Ok(Agent { name: cfg.name, can_write: cfg.write });
+    }
     let row = db::find_agent_key(&state.db(), &auth::token_hash(key))?.ok_or_else(ApiError::auth)?;
     {
         let mut touched = state.agent.touched.lock().unwrap_or_else(|e| e.into_inner());
@@ -281,7 +287,7 @@ pub async fn whoami(State(state): State<Shared>, headers: HeaderMap) -> AgentRes
 }
 
 /// `2026-01-05T18:30:00Z` from Unix seconds.
-fn iso_utc(secs: i64) -> String {
+pub(crate) fn iso_utc(secs: i64) -> String {
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).

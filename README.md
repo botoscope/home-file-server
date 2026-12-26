@@ -1,6 +1,6 @@
 # Home File Server (fserver)
 
-**Version 1.0.0**
+**Version 1.1.0**
 
 A file server for the home Wi-Fi. One Windows executable with the web interface inside: it runs as a Windows service,
 and everybody at home opens `http://f.local` in a browser on a computer or a phone to upload, view and download files.
@@ -182,6 +182,28 @@ text (no key needed). In short, with the header `Authorization: Bearer <key>`:
 There is no request to delete, rename or move, and a key does not open the people, the settings or the journal.
 "Destroy" next to a key on the settings page cuts the program off at once.
 
+## Mailbox: an agent on the internet, nothing opened at home
+
+A program inside the home network uses a key (above). An agent that lives on a server on the internet cannot reach the
+home server, and should not. For that case there is the **mailbox**: a small separate service for a Linux server you
+trust, in the folder [`mailbox/`](mailbox/README.md).
+
+- The agent leaves letters (`list`, `get`, `mkdir`, `describe`) and files in the mailbox.
+- The home server comes by every few seconds (10 by default), takes them, does the work and leaves the answers. Files
+  the agent sends land in the folder `Default` unless it names another one, and are erased from the mailbox once they
+  are stored at home.
+- Both sides make only outgoing requests. No port is forwarded and nothing at home listens for the internet.
+- The agent can read and, if you allow it, create. It can never delete, rename or move. What it stores is marked
+  "Administrator through <name of the agent>" on the page and in the journal.
+
+It is off by default. To use it: build and start the service on the server
+([mailbox/README.md](mailbox/README.md)), then on the home server open **Settings → Mailbox for an agent**, enter the
+address of the mailbox and the key of the home server, choose how often to come by and what the agent may do, tick
+**Use the mailbox** and press **Check the connection**. The protocol the agent follows is in
+[mailbox/PROTOCOL.md](mailbox/PROTOCOL.md); the service serves the same text to the agent at `/help`.
+
+![Mailbox in the settings](docs/screenshots/mailbox.png)
+
 ## Security, in plain words
 
 - The server is for a trusted home network. Traffic is plain HTTP: someone who can listen to your Wi-Fi can read it,
@@ -191,10 +213,13 @@ There is no request to delete, rename or move, and a key does not open the peopl
   PINs from one device pause sign-in from that device for a minute.
 - The service runs as LocalSystem, which is why network drives do not work as a storage folder: use a local disk.
 - A path can never leave the storage folder; the checks are covered by tests.
+- The mailbox, when you switch it on, is the only thing that talks to the internet: outgoing HTTPS requests to the
+  one address you entered. Its key is kept encrypted for this computer (Windows DPAPI) and is never shown again. The
+  server that runs the mailbox sees the files that pass through it, so use one you trust.
 
 ## What it deliberately does not do
 
-No HTTPS, no access from the internet, no folder sync, no client apps, no thumbnails, no sharing links for outsiders.
+No HTTPS, no way in from the internet (the mailbox above only goes out), no folder sync, no client apps, no thumbnails, no sharing links for outsiders.
 Also not there (yet): a recycle bin (delete is final), download of a whole folder in one go, resuming an
 interrupted upload, changing the super-password on the page (deleting `fserver.db` returns the server to the first-run
 page; files stay, people, descriptions, folder names and private marks are lost).
@@ -238,6 +263,8 @@ Tests:
   `tests/browser-private.mjs`: the page in headless Chrome (uploads of any size, a dropped folder tree, the player and
   selection, the keys for programs, names and private folders).
 - `tests/strings-check.mjs`: every language has the same texts as the English file.
+- `tests/mailbox.mjs <fserver.exe> <fserver-mailbox.exe> <empty folder>`: starts the mailbox service and a fresh
+  server on the loopback address and plays the agent: letters, files both ways, refusals, read-only rights, restarts.
 - `tests/mdns-query.mjs <name>`: asks for a `.local` name the way an Android phone does.
 - `tests/service-check.ps1`: checks of the installed service that need administrator rights.
 
@@ -252,6 +279,8 @@ by the author: iPhone and iPad, Windows 11, Android older than 12.
 | `src/api.rs` | JSON API of the page: sign-in, setup, file operations, admin pages |
 | `src/access.rs` | Private folders, true spelling of paths, Latin names of folders and files |
 | `src/agent.rs` | Keys for programs and the requests under `/api/agent/` |
+| `src/mailbox.rs` | The visits to the mailbox: settings, the key in DPAPI, letters turned into requests of the program API |
+| `mailbox/` | The mailbox service for Linux servers: its own Cargo package, protocol, installer, prompt for the agent |
 | `src/files.rs` | Path checks, listing, streamed upload, download with ranges |
 | `src/auth.rs` | Hashing, sessions, permission flags, signed direct links |
 | `src/db.rs` | SQLite schema and queries |

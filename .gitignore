@@ -6,3 +6,6 @@
 *.db-shm
 *.log
 *.log.old
+/mailbox/target
+mailbox-data/
+/_deploy*

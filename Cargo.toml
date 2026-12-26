@@ -1,6 +1,6 @@
 [package]
 name = "fserver"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Home file server for Windows: one exe, browser UI, LAN only"
 authors = ["realmag777"]
@@ -9,6 +9,7 @@ repository = "https://github.com/botoscope/home-file-server"
 
 [dependencies]
 deunicode = "1"
+ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time", "signal"] }
 tokio-util = { version = "0.7", features = ["io"] }
@@ -28,6 +29,7 @@ windows-service = "0.7"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_System_Registry",

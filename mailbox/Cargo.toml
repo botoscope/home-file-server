@@ -1,0 +1,23 @@
+[package]
+name = "fserver-mailbox"
+version = "1.1.0"
+edition = "2021"
+description = "Mailbox between an agent on the internet and a home file server that is not reachable from outside"
+authors = ["realmag777"]
+license = "MIT"
+repository = "https://github.com/botoscope/home-file-server"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "sync", "time", "signal"] }
+tokio-util = { version = "0.7", features = ["io"] }
+futures-util = { version = "0.3", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+getrandom = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

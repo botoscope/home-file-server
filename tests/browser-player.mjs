@@ -6,7 +6,7 @@
 //
 //   node tests/browser-player.mjs <base-url> <pin-1> <pin-2> <shots-dir> <folder>
 //
-// The folder must hold at least three short audio files (10 s or longer).
+// The folder must hold at least four short audio files (10 s or longer).
 // Environment: CHROME (path to chrome.exe).
 
 import { spawn } from 'node:child_process';

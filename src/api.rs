@@ -804,12 +804,15 @@ fn local_addresses() -> Vec<String> {
 
 pub async fn settings_get(State(state): State<Shared>, user: Principal) -> ApiResult<Json<Value>> {
     user.require_admin()?;
+    // Read before the database is taken below: it takes the database itself.
+    let mailbox = crate::mailbox::settings_json(&state);
     let conn = state.db();
     Ok(Json(json!({
         "root_dir": db::get_setting(&conn, "root_dir")?.unwrap_or_default(),
         "mdns_name": db::get_setting(&conn, "mdns_name")?.unwrap_or_else(|| mdns::DEFAULT_NAME.to_string()),
         "port": state.port.load(Ordering::Relaxed),
         "addresses": local_addresses(),
+        "mailbox": mailbox,
     })))
 }
 

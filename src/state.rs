@@ -43,6 +43,8 @@ pub struct AppState {
     upload_failures: Mutex<VecDeque<UploadFailure>>,
     /// State of the programs that work with a key (see agent.rs).
     pub agent: crate::agent::AgentState,
+    /// The mailbox on a trusted server and its visitor (see mailbox.rs).
+    pub mailbox: crate::mailbox::MailboxState,
     pub mdns: Mutex<Mdns>,
     pub port: AtomicU16,
     setup_done: AtomicBool,
@@ -59,6 +61,7 @@ impl AppState {
             lockouts: Mutex::new(HashMap::new()),
             upload_failures: Mutex::new(VecDeque::new()),
             agent: Default::default(),
+            mailbox: Default::default(),
             mdns: Mutex::new(Mdns::disabled()),
             port: AtomicU16::new(0),
             setup_done: AtomicBool::new(setup_done),

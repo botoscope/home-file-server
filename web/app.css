@@ -723,6 +723,18 @@ video.viewer-media { width: 100%; height: 100%; background: #000; }
 
 .private-chip { background: var(--accent); color: #fff; }
 .files-head .private-chip { margin-left: 6px; }
+.mailbox-state { margin: 12px 0 4px; font-weight: 600; }
+.mailbox-state.ok { color: var(--ok); }
+.short-input { max-width: 140px; }
+.mailbox-state.error { color: var(--danger); }
+.mailbox-state.off { color: var(--muted); font-weight: 400; }
+.field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 16px; }
+.form-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.mailbox-section .private-row { margin-bottom: 14px; }
+@media (max-width: 640px) {
+  .field-pair { grid-template-columns: 1fr; }
+  .form-actions .btn { flex: 1 1 100%; height: 44px; }
+}
 .private-row { display: flex; align-items: flex-start; gap: 10px; margin: 14px 0 4px; cursor: pointer; }
 .private-row .check { margin-top: 2px; flex: none; }
 .private-text { display: flex; flex-direction: column; }

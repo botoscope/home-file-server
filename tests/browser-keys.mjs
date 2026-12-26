@@ -192,7 +192,7 @@ try {
   await evaluate(`(${keysSection}).scrollIntoView()`);
   await shot('keys-list.png');
 
-  await clickButton('section.card:last-of-type', T.keys_destroy + ': Claude Code');
+  await clickButton('.keys-section', T.keys_destroy + ': Claude Code');
   await waitFor(`!!document.querySelector('.modal')`, 'the question');
   check('destroying asks first', (await evaluate(`document.querySelector('.modal').textContent`)).includes(T.keys_destroy_text.replace('{name}', 'Claude Code')));
   await evaluate(`document.querySelector('form.modal').requestSubmit()`);

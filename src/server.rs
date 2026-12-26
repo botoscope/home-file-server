@@ -56,6 +56,8 @@ fn router(state: Shared) -> Router {
         .route("/api/admin/users", get(api::users_list).post(api::user_create))
         .route("/api/admin/users/{id}", post(api::user_update).delete(api::user_delete))
         .route("/api/admin/settings", get(api::settings_get).post(api::settings_set))
+        .route("/api/admin/mailbox", post(crate::mailbox::settings_set))
+        .route("/api/admin/mailbox/check", post(crate::mailbox::check))
         .route("/api/admin/log", get(api::log_list))
         .route("/api/admin/agent-keys", get(agent::keys_list).post(agent::key_create))
         .route("/api/admin/agent-keys/{id}", delete(agent::key_delete))
@@ -139,6 +141,7 @@ where
     let (listener, port) = bind(ip).await?;
     state.port.store(port, Ordering::Relaxed);
     crate::log_info!("listening on {ip}:{port}");
+    crate::mailbox::start(state.clone());
 
     let app = router(state.clone());
     let (stop_tx, stop_rx) = watch::channel(false);
