@@ -84,6 +84,18 @@ try {
     console.log('  (timed out waiting for ' + what + ')');
     return false;
   };
+  // A reload is over when the new page is there; the old one carries a mark,
+  // so that a wait that follows cannot take the old page for the new one.
+  const reload = async () => {
+    await evaluate(`window.leaving = true`);
+    await send('Page.reload');
+    for (let i = 0; i < 200; i++) {
+      try {
+        if (await evaluate(`!window.leaving && document.readyState !== 'loading'`)) return;
+      } catch { /* between two pages */ }
+      await sleep(100);
+    }
+  };
   const shot = async (name) => {
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(shotsDir, name), Buffer.from(data, 'base64'));
@@ -137,7 +149,7 @@ try {
     return { music, album, secret, codes, marked };
   })()`);
   check('the test files are in place', made.codes.every((c) => c === 200) && made.marked.ok === true, JSON.stringify(made));
-  await send('Page.reload');
+  await reload();
   await waitFor(`document.querySelectorAll('.row .count-chip').length >= 2`, 'the list with the totals');
 
   console.log('== folder totals in the list');
@@ -228,7 +240,7 @@ try {
 
   console.log('== on a phone');
   await phone();
-  await send('Page.reload');
+  await reload();
   await waitFor(`document.querySelectorAll('.row .count-chip').length >= 2`, 'the list on a phone');
   check('the box is folded into a button', await evaluate(`getComputedStyle(document.querySelector('.search')).display === 'none' && getComputedStyle(document.querySelector('.search-toggle')).display !== 'none'`));
   const small = await rowOf('Музыка');
@@ -251,7 +263,7 @@ try {
   for (const lang of ['en', 'ru', 'uk', 'es', 'fr', 'it', 'de']) {
     await evaluate(`document.cookie = 'fs_lang=${lang}; Max-Age=600; Path=/; SameSite=Lax'`);
     await evaluate(`location.hash = '#/'`);
-    await send('Page.reload');
+    await reload();
     await waitFor(`typeof S === 'object' && S.lang === '${lang}' && document.querySelectorAll('.row .count-chip').length >= 2`, 'the page in ' + lang);
     await evaluate(`document.querySelector('.search-toggle').click()`);
     await type('jul');
@@ -265,7 +277,7 @@ try {
   }
   await desktop();
   await evaluate(`document.cookie = 'fs_lang=ru; Max-Age=600; Path=/; SameSite=Lax'`);
-  await send('Page.reload');
+  await reload();
   await waitFor(`typeof S === 'object' && S.lang === 'ru' && document.querySelectorAll('.row .count-chip').length >= 2`, 'the Russian page');
   await type('jul');
   await waitFor(`document.querySelectorAll('.search-panel:not([hidden]) .hit').length === 3`, 'hits');

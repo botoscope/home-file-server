@@ -178,8 +178,10 @@ try {
     await sleep(300);
   };
   const reload = async () => {
+    // The old page carries a mark, so that the wait cannot take it for the new one.
+    await evaluate(`window.leaving = true`);
     await send('Page.reload');
-    await waitFor(`!!document.querySelector('.user-btn')`, 'the page');
+    await waitFor(`!window.leaving && !!document.querySelector('.user-btn')`, 'the page');
     await openSettings();
   };
 

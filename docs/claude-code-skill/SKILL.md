@@ -53,7 +53,7 @@ under `http://f.local/api/agent/`, with the key in the header:
 |---|---|
 | `GET whoami` | what the key may do |
 | `GET list?path=<folder>` | files and folders (name, type, size, modified, title, description, who uploaded); a folder has the size and the number of files of everything in it |
-| `GET search?q=<words>` | find files and folders by name over the whole storage: every word must be in the name (as shown or as on disk) or in the title; `&path=<folder>` narrows it, `&limit=` up to 500; each entry has `path` (ready for `download`), `folder`, `type`, `size`, `modified` |
+| `GET search?q=<words>` | find files and folders by name over the whole storage: every word must be in the name (as shown or as on disk) or in the title, in either alphabet ("smysl" finds "Смысл" and the other way round); `&path=<folder>` narrows it, `&limit=` up to 500; each entry has `path` (ready for `download`), `folder`, `type`, `size`, `modified` |
 | `POST mkdir` `{"path":"A/B"}` | create a folder with missing parents |
 | `PUT upload?folder=..&name=..` (body = the file, `curl -T`) | store a file of any size, the answer has `sha256` |
 | `GET download?path=<file>` | fetch a file (`curl -f -o`) |

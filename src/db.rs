@@ -73,11 +73,13 @@ CREATE TABLE IF NOT EXISTS listen (
 -- and with can_write it also creates. Only the SHA-256 of a key is stored.
 -- Every file and folder of the storage as found on disk (see index.rs).
 -- path: as on disk; parent: the folder it lies in, '' for the top;
--- name_lc: the name in lower case, for the search.
+-- name_lc: the name in lower case, name_key: the name as people may type
+-- it in another alphabet (see translit.rs); both for the search.
 CREATE TABLE IF NOT EXISTS storage_index (
     path    TEXT PRIMARY KEY,
     parent  TEXT NOT NULL,
     name_lc TEXT NOT NULL,
+    name_key TEXT NOT NULL DEFAULT '',
     dir     INTEGER NOT NULL,
     size    INTEGER NOT NULL,
     mtime   INTEGER NOT NULL
@@ -118,6 +120,7 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     add_column(&conn, "meta", "label", "TEXT")?;
     add_column(&conn, "meta", "creator", "TEXT")?;
     add_column(&conn, "meta", "private_of", "TEXT")?;
+    add_column(&conn, "storage_index", "name_key", "TEXT NOT NULL DEFAULT ''")?;
     Ok(conn)
 }
 
@@ -661,11 +664,12 @@ pub fn index_put(conn: &mut Connection, rows: &[IndexRow]) -> rusqlite::Result<(
     let tx = conn.transaction()?;
     {
         let mut stmt = tx.prepare_cached(
-            "INSERT OR REPLACE INTO storage_index(path, parent, name_lc, dir, size, mtime) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO storage_index(path, parent, name_lc, name_key, dir, size, mtime) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         for row in rows {
-            let name = row.path.rsplit('/').next().unwrap_or(&row.path).to_lowercase();
-            stmt.execute(params![row.path, parent_of(&row.path), name, row.dir as i64, row.size as i64, row.mtime])?;
+            let name = row.path.rsplit('/').next().unwrap_or(&row.path);
+            let key = crate::translit::plain(name);
+            stmt.execute(params![row.path, parent_of(&row.path), name.to_lowercase(), key, row.dir as i64, row.size as i64, row.mtime])?;
         }
     }
     tx.commit()
@@ -697,17 +701,47 @@ pub fn index_drop(conn: &Connection, path: &str) -> rusqlite::Result<()> {
 }
 
 /// Gives every item below `start` (empty: everywhere) whose name on disk
-/// has `word` (lower case) in it.
-pub fn index_find(conn: &Connection, word: &str, start: &str, take: &mut dyn FnMut(IndexRow)) -> rusqlite::Result<()> {
+/// has `word` (lower case) in it, or whose key has `key` or `tail` in it
+/// (see translit.rs; an empty one is not looked for).
+pub fn index_find(
+    conn: &Connection,
+    word: &str,
+    key: &str,
+    tail: &str,
+    start: &str,
+    take: &mut dyn FnMut(IndexRow),
+) -> rusqlite::Result<()> {
     let (from, to) = if start.is_empty() { (String::new(), "\u{10FFFF}".to_string()) } else { below(start) };
     let mut stmt = conn.prepare_cached(
-        "SELECT path, dir, size, mtime FROM storage_index WHERE instr(name_lc, ?1) > 0 AND path >= ?2 AND path < ?3",
+        "SELECT path, dir, size, mtime FROM storage_index
+         WHERE (instr(name_lc, ?1) > 0 OR (?4 <> '' AND instr(name_key, ?4) > 0) OR (?5 <> '' AND instr(name_key, ?5) > 0))
+           AND path >= ?2 AND path < ?3",
     )?;
-    let mut rows = stmt.query(params![word, from, to])?;
+    let mut rows = stmt.query(params![word, from, to, key, tail])?;
     while let Some(row) = rows.next()? {
         take(index_row(row)?);
     }
     Ok(())
+}
+
+/// Writes the search keys of the next `take` items after `after` anew.
+/// Gives the last path done; `None` when nothing was left.
+pub fn index_rekey(conn: &mut Connection, after: &str, take: usize) -> rusqlite::Result<Option<String>> {
+    let paths: Vec<String> = {
+        let mut stmt = conn.prepare_cached("SELECT path FROM storage_index WHERE path > ?1 ORDER BY path LIMIT ?2")?;
+        let rows = stmt.query_map(params![after, take as i64], |r| r.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached("UPDATE storage_index SET name_key = ?1 WHERE path = ?2")?;
+        for path in &paths {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            stmt.execute(params![crate::translit::plain(name), path])?;
+        }
+    }
+    tx.commit()?;
+    Ok(paths.into_iter().next_back())
 }
 
 pub fn totals_load(conn: &Connection) -> rusqlite::Result<Vec<TotalRow>> {

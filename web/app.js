@@ -151,15 +151,53 @@
     return window.matchMedia('(max-width: 640px)').matches;
   }
 
-  // Folders first (Default on top in the root), then by name.
-  function sortEntries(entries, dir) {
-    return entries.sort(function (a, b) {
-      const pa = isProtected(dir, a) ? 0 : 1;
-      const pb = isProtected(dir, b) ? 0 : 1;
-      if (pa !== pb) return pa - pb;
-      if (a.dir !== b.dir) return a.dir ? -1 : 1;
+  // The order of the list. By name: folders first (Default on top in the
+  // root), then by name. By size or by date: folders and files together,
+  // since a folder has a size of its own; what is not counted yet goes last.
+  // Without `sort`: by name, A to Z.
+  function sortEntries(entries, dir, sort) {
+    const by = sort ? sort.by : 'name';
+    const turn = sort && sort.desc ? -1 : 1;
+    const byName = function (a, b) {
       return shown(a).localeCompare(shown(b), S.lang, { numeric: true, sensitivity: 'base' });
+    };
+    return entries.sort(function (a, b) {
+      if (by === 'name') {
+        const pa = isProtected(dir, a) ? 0 : 1;
+        const pb = isProtected(dir, b) ? 0 : 1;
+        if (pa !== pb) return pa - pb;
+        if (a.dir !== b.dir) return a.dir ? -1 : 1;
+        return turn * byName(a, b);
+      }
+      const va = by === 'size' ? a.size : a.mtime;
+      const vb = by === 'size' ? b.size : b.mtime;
+      if ((va == null) !== (vb == null)) return va == null ? 1 : -1;
+      if (va != null && va !== vb) return turn * (va - vb);
+      return byName(a, b);
     });
+  }
+
+  // The chosen order is kept in the browser, one for all folders. The
+  // first click on Size or Modified shows the biggest or the newest first.
+  const SORT_KEY = 'fs_sort';
+  const SORT_FIRST_DESC = { name: false, size: true, date: true };
+
+  function loadSort() {
+    let kept = '';
+    try { kept = localStorage.getItem(SORT_KEY) || ''; } catch (e) { /* storage is switched off: the default order */ }
+    const parts = kept.split(':');
+    return { by: parts[0] in SORT_FIRST_DESC ? parts[0] : 'name', desc: parts[1] === 'desc' };
+  }
+  st.sort = loadSort();
+
+  function setSort(by) {
+    st.sort = { by: by, desc: st.sort.by === by ? !st.sort.desc : SORT_FIRST_DESC[by] };
+    try { localStorage.setItem(SORT_KEY, by + ':' + (st.sort.desc ? 'desc' : 'asc')); } catch (e) { /* kept until the page is closed */ }
+    if (!st.listing || st.view !== 'files') return;
+    sortEntries(st.listing.entries, st.path, st.sort);
+    renderFiles();
+    const again = document.querySelector('.sort-btn[data-sort="' + by + '"]');
+    if (again) again.focus();
   }
 
   async function api(method, url, body) {
@@ -680,7 +718,7 @@
       return;
     }
     if (!st.user || st.view !== 'files' || path !== st.path) return;
-    sortEntries(data.entries, path);
+    sortEntries(data.entries, path, st.sort);
     st.listing = data;
     const names = new Set(data.entries.map(function (e) { return e.name; }));
     st.sel.forEach(function (name) { if (!names.has(name)) st.sel.delete(name); });
@@ -701,7 +739,7 @@
       return;
     }
     if (!st.user || st.view !== 'files' || path !== st.path || overlays.length) return;
-    sortEntries(data.entries, path);
+    sortEntries(data.entries, path, st.sort);
     if (JSON.stringify(data) === JSON.stringify(st.listing)) return;
     st.listing = data;
     const names = new Set(data.entries.map(function (e) { return e.name; }));
@@ -726,6 +764,12 @@
       label: data.crumbs && data.crumbs.length ? data.crumbs[data.crumbs.length - 1] : null,
     }, data.own || {});
     if (data.private) head.appendChild(privateChip(own.private ? own : { private: true }));
+    // On the main page: how much the whole storage holds.
+    if (!st.path && data.total) {
+      head.appendChild(h('span', { class: 'total', title: S.total_title },
+        h('span', { class: 'count-chip', text: fmtFiles(data.total.files) }),
+        h('span', { class: 'total-size', text: fmtSize(data.total.size) })));
+    }
     if (st.path) {
       head.appendChild(h('button', {
         class: 'icon-btn', type: 'button', title: S.act_props, 'aria-label': S.act_props,
@@ -759,7 +803,7 @@
         ico('t_folder', 'ft ft-folder big'),
         h('p', { class: 'empty-title', text: S.empty_folder }),
         h('p', { class: 'muted', text: can(P.UPLOAD) ? S.empty_hint_rw : S.empty_hint_ro })));
-      player.mount(playerHost, st.path, data.entries);
+      player.mount(playerHost, st.path, sortEntries(data.entries.slice(), st.path));
       return;
     }
 
@@ -775,16 +819,27 @@
       });
       headCell.appendChild(headCheck);
     }
+    // The column headers sort the list; a second click turns the order round.
+    const sortHead = function (cls, by, text) {
+      const on = st.sort.by === by;
+      const tip = on ? (st.sort.desc ? S.sort_down : S.sort_up) : S.sort_by;
+      return h('span', { class: cls },
+        h('button', {
+          class: 'sort-btn' + (on ? ' on' : ''), type: 'button', title: tip, 'aria-label': text + ': ' + tip,
+          'aria-pressed': on ? 'true' : 'false', 'data-sort': by, 'data-dir': on ? (st.sort.desc ? 'desc' : 'asc') : null,
+          onclick: function () { setSort(by); },
+        }, h('span', { text: text }), on ? ico(st.sort.desc ? 'sort_down' : 'sort_up', 'sort-ico') : null));
+    };
     list.appendChild(h('div', { class: 'row list-head' },
       headCell, h('span', { class: 'c-icon' }),
-      h('span', { class: 'c-name', text: S.col_name }),
-      h('span', { class: 'c-size', text: S.col_size }),
-      h('span', { class: 'c-date', text: S.col_date }),
+      sortHead('c-name', 'name', S.col_name),
+      sortHead('c-size', 'size', S.col_size),
+      sortHead('c-date', 'date', S.col_date),
       h('span', { class: 'c-more' })));
     data.entries.forEach(function (entry) { list.appendChild(renderRow(entry)); });
     main.appendChild(list);
     syncHeadCheck();
-    player.mount(playerHost, st.path, data.entries);
+    player.mount(playerHost, st.path, sortEntries(data.entries.slice(), st.path));
     flashRow();
   }
 
@@ -1004,7 +1059,8 @@
         const row = h('div', { class: 'hit', role: 'listitem' });
         row.dataset.path = hit.path;
         row.dataset.shown = name;
-        const link = h('a', { class: 'hit-name', href: pathHash(hit.dir ? hit.path : hit.folder), title: name }, marked(name, words));
+        const link = h('a', { class: 'hit-name', href: pathHash(hit.dir ? hit.path : hit.folder), title: name },
+          marked(name, hit.marks ? hit.marks.map(function (part) { return part.toLowerCase(); }) : words));
         link.addEventListener('click', function (e) {
           // Ctrl, Shift or the middle button open the folder in a new tab as usual.
           if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;

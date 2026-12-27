@@ -234,8 +234,10 @@ ADDRESSES (paths are relative to the storage root, forward slashes)
   GET  {base}/api/agent/search?q=<words>
        Finds files and folders by name in the whole storage, the best first.
        Every word of q has to be in the name (the one on disk, the one people
-       see, or the title); case does not matter. Optional: &path=<folder> to
-       look only inside it, &limit=<n> (100 by default, 500 at most).
+       see, or the title); case does not matter, and neither does the alphabet:
+       "smysl" finds a file called "Смысл" and "смысл" finds "smysl".
+       Optional: &path=<folder> to look only inside it, &limit=<n> (100 by
+       default, 500 at most).
        Answer: {"count": <all that matched>, "entries": [{"path", "name",
        "folder", "type", "size", "modified", "shown_as", "title"}]}.
        Use "path" of an entry for download, "folder" for list. Prefer this to

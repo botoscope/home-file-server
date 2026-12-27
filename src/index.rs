@@ -50,6 +50,8 @@ use crate::state::Shared;
 /// Setting that names the storage the index was made for. Empty or another
 /// folder: the storage has to be taken in.
 const ROOT_SETTING: &str = "index_root";
+/// The rules the search keys in the index were written by (see translit.rs).
+const KEYS_SETTING: &str = "index_keys";
 /// A burst of changes from outside (a copied folder) is handled when it
 /// pauses for this long.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -287,12 +289,20 @@ fn list(dir: &Path) -> Option<Vec<Item>> {
 struct Sink<'a> {
     state: &'a Shared,
     rows: Vec<IndexRow>,
+    /// Long work gives way to everything else on the computer: from the
+    /// first full batch on. A small storage is read at once instead, since
+    /// on a busy disk the low priority makes even an empty one take long.
+    gentle: bool,
 }
 
 impl Sink<'_> {
     fn push(&mut self, row: IndexRow) {
         self.rows.push(row);
         if self.rows.len() >= BATCH {
+            if self.gentle {
+                self.gentle = false;
+                background(true);
+            }
             self.flush();
         }
     }
@@ -340,7 +350,6 @@ fn background(on: bool) {
 fn take_in(state: &Shared, root: &Path, root_key: &str) {
     let index = &state.index;
     index.building.store(true, Ordering::Relaxed);
-    background(true);
     let started = Instant::now();
     crate::log_info!("index: taking in the storage {}", root.display());
     {
@@ -354,7 +363,7 @@ fn take_in(state: &Shared, root: &Path, root_key: &str) {
     }
     index.totals.write().unwrap_or_else(|e| e.into_inner()).clear();
     let mut totals = HashMap::new();
-    let mut sink = Sink { state, rows: Vec::new() };
+    let mut sink = Sink { state, rows: Vec::new(), gentle: true };
     let all = walk(root, "", &mut sink, &mut totals);
     sink.flush();
     let rows: Vec<TotalRow> = totals.iter().map(|(path, t)| (path.clone(), t.size, t.files, t.own_size, t.own_files)).collect();
@@ -450,7 +459,8 @@ fn refresh(state: &Shared, root: &Path, folder: &str, again: &mut Vec<String>) {
         }
     }
 
-    let mut sink = Sink { state, rows: Vec::new() };
+    // A big folder that was copied in is taken in as gently as a storage.
+    let mut sink = Sink { state, rows: Vec::new(), gentle: true };
     let mut below = HashMap::new();
     let mut total = Total::default();
     for item in &items {
@@ -482,6 +492,9 @@ fn refresh(state: &Shared, root: &Path, folder: &str, again: &mut Vec<String>) {
         }
     }
     sink.flush();
+    if !sink.gentle {
+        background(false);
+    }
 
     let rows = index.apply(&folder.to_lowercase(), total, below, &gone);
     if rows.is_empty() && gone.is_empty() {
@@ -522,8 +535,10 @@ fn listen(state: Shared) {
     let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
     loop {
         // Before the first-run setup there is no storage folder yet.
+        // Asked often, so that the storage is listened to (and then read)
+        // right after the setup.
         let Ok(root) = state.root() else {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(250));
             continue;
         };
         let wide: Vec<u16> = root.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
@@ -607,7 +622,40 @@ fn listen(state: Shared) {
 
 /// Keeps the index: takes the storage in when it is new, then reads again
 /// the folders that changed.
+/// After an update that changed how names are compared, the search keys
+/// of everything in the index are written anew. The names are taken from
+/// the index itself: the disk is not touched.
+fn rekey(state: &Shared) {
+    let rules = crate::translit::KEY_RULES;
+    if db::get_setting(&state.db(), KEYS_SETTING).ok().flatten().as_deref() == Some(rules) {
+        return;
+    }
+    let started = Instant::now();
+    let mut after = String::new();
+    let mut done = 0usize;
+    loop {
+        // One batch at a time, so that requests get the database in between.
+        match db::index_rekey(&mut state.db(), &after, BATCH) {
+            Ok(Some(last)) => {
+                done += BATCH;
+                after = last;
+            }
+            Ok(None) => break,
+            Err(e) => {
+                crate::log_warn!("index: the search keys could not be written: {e}");
+                return;
+            }
+        }
+    }
+    if let Err(e) = db::set_setting(&state.db(), KEYS_SETTING, rules) {
+        crate::log_warn!("index: the search keys could not be written: {e}");
+    } else if done > 0 {
+        crate::log_info!("index: the search keys are written anew in {:.1} s", started.elapsed().as_secs_f64());
+    }
+}
+
 fn keep(state: Shared) {
+    rekey(&state);
     let index = &state.index;
     // Folder -> when it was read last and how long to leave it alone now.
     // The third value: how many times in a row it was read lately.

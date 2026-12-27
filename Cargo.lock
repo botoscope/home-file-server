@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "fserver"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "argon2 0.5.3",
  "axum",

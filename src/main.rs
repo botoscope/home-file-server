@@ -19,6 +19,7 @@ mod server;
 mod service;
 mod state;
 mod search;
+mod translit;
 mod tunnel;
 mod types;
 

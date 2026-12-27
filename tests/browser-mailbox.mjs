@@ -115,6 +115,18 @@ try {
     console.log('  (timed out waiting for ' + what + ')');
     return false;
   };
+  // A reload is over when the new page is there; the old one carries a mark,
+  // so that a wait that follows cannot take the old page for the new one.
+  const reload = async () => {
+    await evaluate(`window.leaving = true`);
+    await send('Page.reload');
+    for (let i = 0; i < 200; i++) {
+      try {
+        if (await evaluate(`!window.leaving && document.readyState !== 'loading'`)) return;
+      } catch { /* between two pages */ }
+      await sleep(100);
+    }
+  };
   const shot = async (name, selector) => {
     let clip;
     if (selector) {
@@ -207,7 +219,7 @@ try {
   check('a file from the agent is stored at home', letter.status === 'done' && letter.answer.path === 'Default/Privet iz interneta.txt', JSON.stringify(letter.answer || letter.error));
 
   // ---- after a reload nothing of the key is on the page
-  await send('Page.reload');
+  await reload();
   await waitFor(`!!document.querySelector('.user-btn')`, 'the page');
   await openSettings();
   const html = await evaluate(`document.documentElement.outerHTML`);
@@ -235,7 +247,7 @@ try {
   await shot('mailbox-phone.png', '.mailbox-section');
   for (const lang of ['de', 'ru']) {
     await send('Network.setCookie', { name: 'fs_lang', value: lang, url: base });
-    await send('Page.reload');
+    await reload();
     await waitFor(`!!document.querySelector('.user-btn')`, 'the page');
     await openSettings();
     check(`phone, ${lang}: the section fits the screen`, await evaluate(`${box}.scrollWidth <= document.documentElement.clientWidth && document.documentElement.scrollWidth <= document.documentElement.clientWidth`));
@@ -244,7 +256,7 @@ try {
   }
   await send('Network.setCookie', { name: 'fs_lang', value: 'en', url: base });
   await send('Emulation.clearDeviceMetricsOverride');
-  await send('Page.reload');
+  await reload();
   await waitFor(`!!document.querySelector('.user-btn')`, 'the page');
   await openSettings();
 

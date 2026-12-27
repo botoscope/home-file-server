@@ -224,6 +224,17 @@ pub async fn list(
         let (private, by, may_mark) = folder_flags(&conn, &user, &rel, meta.creator.as_deref(), meta.private_of.as_deref());
         listing["own"] = json!({ "private": private, "private_by": by, "can_private": may_mark });
     }
+    // Everything the open folder holds, without what other people keep
+    // private in it.
+    if let Some(mut whole) = state.index.total(&rel) {
+        for hidden in privacy.foreign_below(&rel, &user) {
+            if let Some(inside) = state.index.total(hidden) {
+                whole.size = whole.size.saturating_sub(inside.size);
+                whole.files = whole.files.saturating_sub(inside.files);
+            }
+        }
+        listing["total"] = json!({ "size": whole.size, "files": whole.files });
+    }
     // Names of the folders on the way, as people see them.
     let mut crumbs = Vec::new();
     let mut path = String::new();

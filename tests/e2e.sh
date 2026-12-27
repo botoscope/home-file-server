@@ -302,6 +302,10 @@ refute "search: a user does not" 'Secret' "$(req rw GET '/api/search?q=plan')"
 refute "search: nor the private folder itself" 'Secret' "$(req rw GET '/api/search?q=secret')"
 refute "search: nor what lies deeper" 'Deep' "$(req ro GET '/api/search?q=deep')"
 check "search: a user cannot search inside it" not_found "$(req rw GET '/api/search?q=plan&path=Secret')"
+TA=$(req admin GET '/api/list?path=' | grep -o '"total":{[^}]*}')
+TU=$(req rw GET '/api/list?path=' | grep -o '"total":{[^}]*}')
+check "list: the main page tells how much the whole storage holds" '"total":{"files":' "$TA"
+if [[ -n "$TU" && "$TA" != "$TU" ]]; then ok "list: a user's total leaves out what others keep private"; else bad "list: a user's total leaves out what others keep private: admin '$TA', user '$TU'"; fi
 check "a user cannot move anything into it" not_found "$(req rw POST /api/move '{"paths":["Docs/note (1).txt"],"dest":"Secret"}')"
 check "a user cannot delete it" '"error":"not_found"' "$(req rw POST /api/delete '{"paths":["Secret","secret/plan.txt"]}')"
 check "a user cannot describe it" not_found "$(req rw POST /api/meta '{"path":"Secret","title":"x"}')"
@@ -409,6 +413,12 @@ check "search counts what matched" '"total":2' "$SR"
 check "search does not mind the letter case" '"total":2' "$(req rw GET '/api/search?q=SITE-2026')"
 SR=$(req rw GET "/api/search?q=$(enc 'сайт-2026')")
 check "search by the name people see" '"path":"Bekapy/Moi sait/sait-2026.zip"' "$SR"
+ST=$(req rw GET '/api/search?q=bekapi')
+check "search: Latin letters in another spelling find a Russian name" '"path":"Bekapy"' "$ST"
+check "search tells which part of the name fitted" '"marks":["Бэкапы"]' "$ST"
+check "search: Russian letters find a Latin name" '"path":"Backups/site"' "$(req rw GET "/api/search?q=$(enc 'сите')")"
+check "search: a query typed with the wrong keyboard layout is understood" '"path":"Backups"' "$(req rw GET "/api/search?q=$(enc 'ифслгзы')")"
+refute "search: another word stays another word" '"path"' "$(req rw GET '/api/search?q=bokapi')"
 check "search gives the shown names of the folders" '"trail":["Бэкапы","Мой сайт"]' "$SR"
 check "search by the name on disk" '"label":"сайт-2026.zip"' "$(req rw GET '/api/search?q=sait-2026.zip')"
 SR=$(req rw GET "/api/search?q=$(enc 'мой сайт')")
@@ -433,6 +443,7 @@ check "a program is told the shown name" '"shown_as":"сайт-2026.zip"' "$AS"
 check "a program is told how many matched" '"count":2' "$AS"
 check "a program searches inside a folder" '"count":2' "$(ag key.txt "$BASE/api/agent/search?q=site-2026&path=Backups")"
 check "a program's limit" 'Only the best 1 of 2' "$(ag key.txt "$BASE/api/agent/search?q=site-2026&limit=1")"
+check "a program finds a name written in the other alphabet" '"path":"Bekapy"' "$(ag key.txt "$BASE/api/agent/search?q=bekapi")"
 check "a program's short query is refused with advice" '2 to 100 characters' "$(ag key.txt "$BASE/api/agent/search?q=a")"
 check "a program's search needs a key" 401 "$(curl -s -w '\n%{http_code}' "$BASE/api/agent/search?q=site")"
 check "the help tells about the search" '/api/agent/search?q=' "$(curl -s "$BASE/api/agent/help")"

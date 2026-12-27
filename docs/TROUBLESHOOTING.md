@@ -151,6 +151,12 @@ a device a local name of your own.
   Nothing is lost on disk; the folders concerned are put right when they are opened or at the next start.
 - **The search finds a file by its Latin name and by the name on the page, but not by a word from inside it.** The
   search looks at names and titles only.
+- **A name written in the other alphabet is not found.** The search knows the usual ways of writing Russian and
+  Ukrainian in Latin letters ("smysl" or "smisl" for "смысл", "borsch" or "borshch" for "борщ") and a query typed
+  with the wrong keyboard layout. It does not translate ("music" will not find "музыка") and does not forgive a
+  wrong letter.
+- **`index: the search keys are written anew` in the log after an update.** The new version compares names by other
+  rules and has written them down again, once, from what the index already knew. The disk was not read for it.
 
 ## Sign-in
 

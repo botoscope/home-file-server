@@ -45,6 +45,8 @@ const ICONS = (function () {
     more: ui('<circle cx="12" cy="5.5" r="1.5"' + DOT + '<circle cx="12" cy="12" r="1.5"' + DOT + '<circle cx="12" cy="18.5" r="1.5"' + DOT),
     close: ui('<path d="M6 6l12 12M18 6L6 18"/>'),
     search: ui('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'),
+    sort_up: ui('<path d="M12 19V5M6 11l6-6 6 6"/>'),
+    sort_down: ui('<path d="M12 5v14M6 13l6 6 6-6"/>'),
     play: ui('<path d="M8.5 5.5v13l10-6.5z" fill="currentColor"/>'),
     pause: ui('<path d="M8.5 5.5v13M15.5 5.5v13" stroke-width="3"/>'),
     skip_prev: ui('<path d="M18 6.5v11l-8-5.5z" fill="currentColor"/><path d="M6.5 6.5v11"/>'),

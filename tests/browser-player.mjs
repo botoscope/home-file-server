@@ -87,6 +87,18 @@ try {
     console.log('  (timed out waiting for ' + what + ')');
     return false;
   };
+  // A reload is over when the new page is there; the old one carries a mark,
+  // so that a wait that follows cannot take the old page for the new one.
+  const reload = async () => {
+    await evaluate(`window.leaving = true`);
+    await send('Page.reload');
+    for (let i = 0; i < 200; i++) {
+      try {
+        if (await evaluate(`!window.leaving && document.readyState !== 'loading'`)) return;
+      } catch { /* between two pages */ }
+      await sleep(100);
+    }
+  };
   const shot = async (name) => {
     const { data } = await send('Page.captureScreenshot', { format: 'png' });
     writeFileSync(join(shotsDir, name), Buffer.from(data, 'base64'));
@@ -170,7 +182,7 @@ try {
   check('pause', left.button === T.player_play, JSON.stringify(left));
 
   // same person, page reloaded
-  await send('Page.reload');
+  await reload();
   await waitFor(`!!document.querySelector('.player')`, 'the player after reload');
   await sleep(1200);
   s = await evaluate(playerState);
