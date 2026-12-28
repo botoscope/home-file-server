@@ -54,6 +54,8 @@ fn router(state: Shared) -> Router {
         )
         .route("/api/upload-failed", post(files::upload_failed))
         .route("/api/listen", get(api::listen_get).post(api::listen_set))
+        .route("/api/tree", post(api::tree))
+        .route("/api/view", post(api::view_set))
         .route("/api/admin/users", get(api::users_list).post(api::user_create))
         .route("/api/admin/users/{id}", post(api::user_update).delete(api::user_delete))
         .route("/api/admin/settings", get(api::settings_get).post(api::settings_set))

@@ -1,6 +1,6 @@
 # Home File Server (fserver)
 
-**Version 1.4.0**
+**Version 1.5.0**
 
 A file server for the home Wi-Fi. One Windows executable with the web interface inside: it runs as a Windows service,
 and everybody at home opens `http://f.local` in a browser on a computer or a phone to upload, view and download files.
@@ -29,6 +29,16 @@ browser, and each person can pick another one in Settings (the gear at the top).
   the same about the whole storage.
 - **The list is sorted by a click on a column header**: by name, by size or by date, a second click turns the order
   round. The choice is kept in the browser.
+- **Your own order of a folder.** Switch "My order" on and drag the rows by their handles (a mouse, a finger, or the
+  arrow keys) until the folder stands the way you want it. The order belongs to that one folder and to you: other
+  people keep seeing the folder their own way, and the player follows your order.
+- **A tree of folders at the side**, always there: open the levels with the plus signs, click a name to go to that
+  folder, from wherever you are. On a narrow screen it slides in by a button in the header.
+- **Subfolders as a tree in the list.** With the "Subfolders" switch a folder shows, under each of its folders, the
+  folders inside, shifted to the right, all the way down. Each person switches it for each folder; the administrator
+  sets what a folder looks like where nobody has chosen.
+- **A long folder comes in pages.** A folder with more than 100 files and folders (the number is a setting, from 10
+  to 1000) is shown page by page, so that thousands of rows do not slow the browser down.
 - **Seven languages**, chosen by each person in Settings; English when the browser asks for anything else.
 - **Sign-in with one field.** Each person gets a PIN, and the PIN alone tells who it is. One administrator with a
   separate super-password manages people and settings. Rights are "read only" or "full access".
@@ -58,6 +68,8 @@ browser, and each person can pick another one in Settings (the gear at the top).
   connection was lost), and the server log has a line for it.
 
 ![Search in the header, and folders with their size and number of files](docs/screenshots/search.png)
+
+![The tree of folders at the side, subfolders as a tree and a person's own order](docs/screenshots/tree.png)
 
 | Audio book player | On a phone |
 |---|---|
@@ -197,6 +209,28 @@ followed; a file whose contents changed while the server was off, in a folder wh
 measured again when somebody opens that folder; if more changes happen at once than Windows can report, the folders
 concerned are put right when they are opened or at the next start (the log says so).
 
+## How a person looks at a folder
+
+Three things about the list are a matter of taste, so they are kept apart from the files themselves.
+
+- **The own order** of a folder and **the "Subfolders" switch** are kept in the database of the server, one record per
+  person and folder, so they are the same on the computer and on the phone. Nothing on disk changes and nobody else
+  sees them. A click on a column header leaves the own order and sorts the usual way; the arrangement is kept and
+  comes back with its switch. A file that came into the folder later stands at the end until it is dragged to its
+  place. A renamed file keeps its place; a renamed or moved folder keeps its order, a deleted one loses it.
+- **The tree at the side** and the subfolders in the list are read from the index of the storage (below), not from the
+  disk, so opening a level costs nothing. Private folders of other people are not in them. A list shows at most 2,000
+  subfolders as a tree; when a folder has more, the deepest are left out and a note says so.
+- **Pages.** In Settings the administrator sets how many files and folders one page holds (10 to 1000, 100 at first)
+  and whether subfolders are shown as a tree where a person has not chosen. Sorting and the own order go over the
+  whole folder, not over one page; "select all" ticks the page in front of you, and the ticks do not follow to
+  another page. To carry a row to another page, hold it over the page button for a moment: the page turns.
+
+Measured on the author's computer (a storage of 105,000 files): the server lists a folder of 5,000 files in 0.1 second
+and its first page of 100 is on the screen in 0.2 second; turning a page takes 0.06 second; with 1,000 on a page the
+same folder opens in 1.2 seconds. A level of the tree at the side is answered in 3 to 5 milliseconds, and a main page
+with 1,000 subfolders shown as a tree is on the screen in half a second.
+
 ## Backups from Claude Code (or another agent)
 
 ![Keys in the settings](docs/screenshots/keys.png)
@@ -332,16 +366,17 @@ each read it in their own. The console messages and the log are in English.
 Tests:
 
 - `cargo test`: unit tests (path checks, ranges, mDNS answers, private folders, Latin names, journal clean-up).
-- `tests/e2e.sh <base-url> <storage-dir>`: about 330 API checks against a freshly started, not yet configured server
+- `tests/e2e.sh <base-url> <storage-dir>`: about 390 API checks against a freshly started, not yet configured server
   (needs `bash`, `curl`, `node`).
 - `tests/index.mjs <fserver.exe> <empty folder>`: the index of the storage. A folder that was full before the server
   came, files added, removed and renamed behind its back, a restart, another storage folder, and a count of the disk
   requests of the server process while nothing happens.
 - `tests/browser-upload.mjs`, `tests/browser-drop.mjs`, `tests/browser-player.mjs`, `tests/browser-keys.mjs`,
-  `tests/browser-private.mjs`, `tests/browser-search.mjs`, `tests/browser-sort.mjs`: the page in headless Chrome
-  (uploads of any size, a dropped folder tree, the player and selection, the keys for programs, names and private
-  folders, the search box and the folder totals, sorting and the search in the other alphabet, on a computer and on
-  a phone in every language).
+  `tests/browser-private.mjs`, `tests/browser-search.mjs`, `tests/browser-sort.mjs`, `tests/browser-view.mjs`: the
+  page in headless Chrome (uploads of any size, a dropped folder tree, the player and selection, the keys for
+  programs, names and private folders, the search box and the folder totals, sorting and the search in the other
+  alphabet, the tree of folders, a person's own order dragged with a mouse, a finger and the keyboard, pages of a
+  long folder; on a computer and on a phone in every language).
 - `tests/strings-check.mjs`: every language has the same texts as the English file.
 - `tests/mailbox.mjs <fserver.exe> <fserver-mailbox.exe> <empty folder>`: starts the mailbox service and a fresh
   server on the loopback address and plays the agent: letters, files both ways, refusals, read-only rights, restarts.

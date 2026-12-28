@@ -244,7 +244,163 @@ pub async fn list(
     }
     listing["crumbs"] = json!(crumbs);
     listing["private"] = json!(privacy.covers(&rel));
+
+    // How this person looks at the folder: their own order of the items
+    // (each item is told its place) and the subfolders as a tree.
+    let view = db::get_view(&conn, &user.who(), &rel)?;
+    if view.custom {
+        let places: std::collections::HashMap<&str, usize> = view.names.iter().enumerate().map(|(i, n)| (n.as_str(), i)).collect();
+        for entry in listing["entries"].as_array_mut().into_iter().flatten() {
+            let place = entry["name"].as_str().and_then(|n| places.get(n)).copied();
+            entry["pos"] = json!(place);
+        }
+    }
+    let tree = view.tree.unwrap_or(tree_default(&conn));
+    listing["view"] = json!({ "custom": view.custom, "ordered": !view.names.is_empty(), "tree": tree });
+    listing["page_size"] = json!(page_size(&conn));
+    if tree {
+        let mut rows = db::index_folders_below(&conn, &rel, BELOW_MAX + 1)?;
+        listing["below_cut"] = json!(rows.len() > BELOW_MAX);
+        rows.truncate(BELOW_MAX);
+        let start = if rel.is_empty() { 0 } else { rel.len() + 1 };
+        let below: Vec<Value> = rows
+            .into_iter()
+            .filter(|row| !privacy.hides(&row.path, &user))
+            .map(|row| {
+                let total = seen_total(&state, &privacy, &user, &row.path);
+                json!({
+                    "path": &row.path[start.min(row.path.len())..],
+                    "label": row.label,
+                    "size": total.map(|t| t.size),
+                    "files": total.map(|t| t.files),
+                    "mtime": row.mtime,
+                    "private": row.private_of.is_some(),
+                })
+            })
+            .collect();
+        listing["below"] = json!(below);
+    }
     Ok(Json(listing))
+}
+
+/// Most subfolders a listing shows as a tree; the deepest are left out.
+const BELOW_MAX: usize = 2000;
+/// Items of a folder on one page of the list, when nothing else is set.
+const PAGE_SIZE: u32 = 100;
+const PAGE_SIZE_MIN: u32 = 10;
+const PAGE_SIZE_MAX: u32 = 1000;
+/// Most folders the tree of folders is asked about at once.
+const TREE_PATHS_MAX: usize = 300;
+/// Most names in a person's own order of a folder.
+const ORDER_MAX: usize = 50_000;
+
+fn page_size(conn: &rusqlite::Connection) -> u32 {
+    db::get_setting(conn, "page_size")
+        .ok()
+        .flatten()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map_or(PAGE_SIZE, |n| n.clamp(PAGE_SIZE_MIN, PAGE_SIZE_MAX))
+}
+
+fn tree_default(conn: &rusqlite::Connection) -> bool {
+    db::get_setting(conn, "tree_default").ok().flatten().as_deref() == Some("1")
+}
+
+/// What a folder holds as this person may know it: without what other
+/// people keep private inside.
+fn seen_total(state: &Shared, privacy: &Privacy, user: &Principal, path: &str) -> Option<crate::index::Total> {
+    let mut whole = state.index.total(path)?;
+    for hidden in privacy.foreign_below(path, user) {
+        if let Some(inside) = state.index.total(hidden) {
+            whole.size = whole.size.saturating_sub(inside.size);
+            whole.files = whole.files.saturating_sub(inside.files);
+        }
+    }
+    Some(whole)
+}
+
+#[derive(Deserialize)]
+pub struct TreeBody {
+    #[serde(default)]
+    paths: Vec<String>,
+}
+
+/// `POST /api/tree` with `{"paths": [..]}`: the folders lying directly in
+/// each of the folders asked about, for the tree of folders at the side.
+/// A folder that is gone or hidden from this person is left out of the
+/// answer. Read from the index, the disk is not touched.
+pub async fn tree(State(state): State<Shared>, user: Principal, Json(body): Json<TreeBody>) -> ApiResult<Json<Value>> {
+    if body.paths.len() > TREE_PATHS_MAX {
+        return Err(ApiError::bad("bad_request"));
+    }
+    // A folder made a moment ago is in the index once the keeper is done.
+    let waiting = state.clone();
+    tokio::task::spawn_blocking(move || waiting.index.settle(files::LIST_WAIT)).await?;
+    let privacy = Privacy::load(&state)?;
+    let root = state.root()?;
+    let mut levels = serde_json::Map::new();
+    for asked in &body.paths {
+        let Ok(clean) = clean_rel(asked) else { continue };
+        let Ok(rel) = access::resolve(&state, &user, &clean) else { continue };
+        if !abs(&root, &rel).is_dir() {
+            continue;
+        }
+        let conn = state.db();
+        let mut folders = Vec::new();
+        for row in db::index_subfolders(&conn, &rel)? {
+            if privacy.hides(&row.path, &user) {
+                continue;
+            }
+            folders.push(json!({
+                "name": name_of(&row.path),
+                "label": row.label,
+                "kids": row.kids,
+                "private": row.private_of.is_some(),
+            }));
+        }
+        levels.insert(asked.clone(), json!(folders));
+    }
+    Ok(Json(json!({ "levels": levels })))
+}
+
+#[derive(Deserialize)]
+pub struct ViewBody {
+    #[serde(default)]
+    dir: String,
+    /// Switches the person's own order on or off.
+    custom: Option<bool>,
+    /// The own order: every name of the folder, top to bottom.
+    order: Option<Vec<String>>,
+    /// Shows the subfolders as a tree, or not.
+    tree: Option<bool>,
+}
+
+/// `POST /api/view`: how the signed-in person looks at a folder. Needs no
+/// rights beyond being signed in: nothing on disk changes, and nobody else
+/// sees it.
+pub async fn view_set(State(state): State<Shared>, user: Principal, Json(body): Json<ViewBody>) -> ApiResult<Json<Value>> {
+    let dir = access::resolve(&state, &user, &clean_rel(&body.dir)?)?;
+    if !abs(&state.root()?, &dir).is_dir() {
+        return Err(ApiError::not_found());
+    }
+    let conn = state.db();
+    let who = user.who();
+    let mut view = db::get_view(&conn, &who, &dir)?;
+    if let Some(order) = body.order {
+        if order.len() > ORDER_MAX || !order.iter().all(|n| valid_name(n)) {
+            return Err(ApiError::bad("bad_request"));
+        }
+        let mut seen = std::collections::HashSet::new();
+        view.names = order.into_iter().filter(|n| seen.insert(n.clone())).collect();
+    }
+    if let Some(custom) = body.custom {
+        view.custom = custom;
+    }
+    if let Some(tree) = body.tree {
+        view.tree = Some(tree);
+    }
+    db::set_view(&conn, &who, &dir, &view)?;
+    Ok(ok())
 }
 
 #[derive(Deserialize)]
@@ -872,6 +1028,10 @@ pub async fn settings_get(State(state): State<Shared>, user: Principal) -> ApiRe
         "port": state.port.load(Ordering::Relaxed),
         "addresses": local_addresses(),
         "mailbox": mailbox,
+        "page_size": page_size(&conn),
+        "page_size_min": PAGE_SIZE_MIN,
+        "page_size_max": PAGE_SIZE_MAX,
+        "tree_default": tree_default(&conn),
     })))
 }
 
@@ -879,6 +1039,10 @@ pub async fn settings_get(State(state): State<Shared>, user: Principal) -> ApiRe
 pub struct SettingsBody {
     root_dir: Option<String>,
     mdns_name: Option<String>,
+    /// Items of a folder on one page of the list.
+    page_size: Option<u32>,
+    /// Subfolders are shown as a tree where a person has not chosen.
+    tree_default: Option<bool>,
 }
 
 pub async fn settings_set(
@@ -900,6 +1064,15 @@ pub async fn settings_set(
         }
         db::set_setting(&state.db(), "mdns_name", &name)?;
         state.mdns.lock().unwrap_or_else(|e| e.into_inner()).rename(&name);
+    }
+    if let Some(size) = body.page_size {
+        if !(PAGE_SIZE_MIN..=PAGE_SIZE_MAX).contains(&size) {
+            return Err(ApiError::bad("bad_page_size"));
+        }
+        db::set_setting(&state.db(), "page_size", &size.to_string())?;
+    }
+    if let Some(tree) = body.tree_default {
+        db::set_setting(&state.db(), "tree_default", if tree { "1" } else { "0" })?;
     }
     Ok(ok())
 }

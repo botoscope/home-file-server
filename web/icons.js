@@ -45,6 +45,12 @@ const ICONS = (function () {
     more: ui('<circle cx="12" cy="5.5" r="1.5"' + DOT + '<circle cx="12" cy="12" r="1.5"' + DOT + '<circle cx="12" cy="18.5" r="1.5"' + DOT),
     close: ui('<path d="M6 6l12 12M18 6L6 18"/>'),
     search: ui('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>'),
+    grip: ui('<circle cx="9" cy="6" r="1.5"' + DOT + '<circle cx="15" cy="6" r="1.5"' + DOT + '<circle cx="9" cy="12" r="1.5"' + DOT +
+      '<circle cx="15" cy="12" r="1.5"' + DOT + '<circle cx="9" cy="18" r="1.5"' + DOT + '<circle cx="15" cy="18" r="1.5"' + DOT),
+    tree: ui('<path d="M5 3.5v13a2 2 0 0 0 2 2h5M5 8.5h7"/><rect x="12" y="6" width="8" height="5" rx="1.2"/><rect x="12" y="16" width="8" height="5" rx="1.2"/>'),
+    plus_box: ui('<rect x="4.5" y="4.5" width="15" height="15" rx="2.5"/><path d="M12 8.5v7M8.5 12h7"/>'),
+    minus_box: ui('<rect x="4.5" y="4.5" width="15" height="15" rx="2.5"/><path d="M8.5 12h7"/>'),
+    lock: ui('<rect x="5.5" y="10.5" width="13" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>'),
     sort_up: ui('<path d="M12 19V5M6 11l6-6 6 6"/>'),
     sort_down: ui('<path d="M12 5v14M6 13l6 6 6-6"/>'),
     play: ui('<path d="M8.5 5.5v13l10-6.5z" fill="currentColor"/>'),

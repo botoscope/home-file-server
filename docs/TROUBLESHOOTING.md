@@ -135,6 +135,25 @@ a device a local name of your own.
 - **A big upload from a phone breaks when the screen turns off.** Phones cut the network of a browser in the
   background. Keep the page open and the screen on until it finishes.
 
+## The tree of folders, the own order, pages
+
+- **A folder is in the list but not in the tree at the side (or not under its folder with "Subfolders" on).** The tree
+  is read from the index of the storage. Right after a storage was connected the index is still being filled (folders
+  show a dash instead of a size); the tree is complete when that is done. A folder made with Explorer shows in the tree
+  when the page next asks: when you open a folder or within 10 seconds.
+- **Somebody else sees the folder in another order.** That is how it is meant: the own order and the "Subfolders" switch
+  belong to one person. There is no order "for everybody"; by default a folder is sorted by name.
+- **The order I made is gone.** A click on a column header (Name, Size, Modified) leaves the own order and sorts the
+  usual way. Switch "My order" on again: the arrangement is kept.
+- **A folder shows only a part of its files.** A long folder comes in pages; the page buttons are above and below the
+  list. The administrator sets the size of a page in Settings, "List of files" (10 to 1000).
+- **A row cannot be dragged to another page.** Hold it over the page button for a moment and the page turns under it;
+  or put the handle in focus and use the arrow keys, which carry the row over the edge of a page.
+- **A row let go beside the list did not move.** A row dropped over the tree at the side or outside the list stays
+  where it was; Escape gives a drag up too.
+- **"There are too many subfolders here".** A list shows at most 2,000 subfolders as a tree; the deepest are left out.
+  Open a folder further down, or use the tree at the side, which opens level by level and has no such limit.
+
 ## Search and folder sizes
 
 - **Folders show a dash instead of a size, and the search says the storage is still being read.** The server is

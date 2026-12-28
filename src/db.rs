@@ -97,6 +97,24 @@ CREATE TABLE IF NOT EXISTS folder_totals (
     own_files INTEGER NOT NULL
 );
 
+-- Folders only, by the folder they lie in: the tree of folders asks for
+-- these and must not walk through the files of a big folder.
+CREATE INDEX IF NOT EXISTS storage_index_folders ON storage_index(parent) WHERE dir = 1;
+
+-- How each person looks at a folder. who: 'admin' or 'u<user id>'.
+-- names: the person's own order of the items, a JSON array of names as on
+-- disk; custom: that order is switched on; tree: the subfolders are shown
+-- as a tree, NULL when the person follows the general setting.
+CREATE TABLE IF NOT EXISTS folder_view (
+    who     TEXT NOT NULL,
+    dir     TEXT NOT NULL,
+    custom  INTEGER NOT NULL DEFAULT 0,
+    names   TEXT NOT NULL DEFAULT '[]',
+    tree    INTEGER,
+    updated INTEGER NOT NULL,
+    PRIMARY KEY (who, dir)
+);
+
 CREATE TABLE IF NOT EXISTS agent_keys (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     name      TEXT NOT NULL,
@@ -213,6 +231,7 @@ pub fn update_user(
 pub fn delete_user(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM sessions WHERE user_id = ?1", [id])?;
     conn.execute("DELETE FROM listen WHERE who = ?1", [format!("u{id}")])?;
+    conn.execute("DELETE FROM folder_view WHERE who = ?1", [format!("u{id}")])?;
     conn.execute("DELETE FROM users WHERE id = ?1", [id])?;
     Ok(())
 }
@@ -424,6 +443,10 @@ pub fn delete_meta(conn: &Connection, path: &str) -> rusqlite::Result<()> {
         "DELETE FROM listen WHERE dir = ?1 OR (dir > ?1 || '/' AND dir < ?1 || '0')",
         [path],
     )?;
+    conn.execute(
+        "DELETE FROM folder_view WHERE dir = ?1 OR (dir > ?1 || '/' AND dir < ?1 || '0')",
+        [path],
+    )?;
     Ok(())
 }
 
@@ -453,6 +476,16 @@ pub fn rename_meta(conn: &Connection, old: &str, new: &str) -> rusqlite::Result<
             params![parent_of(old), name_of(old), name_of(new)],
         )?;
     }
+    // The way people look at a folder follows it too...
+    conn.execute(
+        "UPDATE folder_view SET dir = ?2 || substr(dir, length(?1) + 1)
+         WHERE dir = ?1 OR (dir > ?1 || '/' AND dir < ?1 || '0')",
+        params![old, new],
+    )?;
+    // ...and a renamed item keeps its place in everybody's own order.
+    if parent_of(old) == parent_of(new) {
+        view_rename_item(conn, parent_of(old), name_of(old), name_of(new))?;
+    }
     Ok(())
 }
 
@@ -479,6 +512,70 @@ pub fn set_listen(conn: &Connection, who: &str, dir: &str, file: &str, position:
          ON CONFLICT(who, dir) DO UPDATE SET file = ?3, position = ?4, updated = ?5",
         params![who, dir, file, position, crate::state::now()],
     )?;
+    Ok(())
+}
+
+// ------------------------------------------------------ the look of a folder
+
+/// How one person looks at one folder (see the table `folder_view`).
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct ViewRow {
+    /// The person's own order is switched on.
+    pub custom: bool,
+    /// That order: names as on disk. Kept when the order is switched off.
+    pub names: Vec<String>,
+    /// Subfolders as a tree; `None`: as the general setting says.
+    pub tree: Option<bool>,
+}
+
+pub fn get_view(conn: &Connection, who: &str, dir: &str) -> rusqlite::Result<ViewRow> {
+    let found = conn
+        .query_row(
+            "SELECT custom, names, tree FROM folder_view WHERE who = ?1 AND dir = ?2",
+            params![who, dir],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?)),
+        )
+        .optional()?;
+    Ok(match found {
+        Some((custom, names, tree)) => ViewRow {
+            custom: custom != 0,
+            names: serde_json::from_str(&names).unwrap_or_default(),
+            tree: tree.map(|t| t != 0),
+        },
+        None => ViewRow::default(),
+    })
+}
+
+pub fn set_view(conn: &Connection, who: &str, dir: &str, view: &ViewRow) -> rusqlite::Result<()> {
+    let names = serde_json::to_string(&view.names).unwrap_or_else(|_| "[]".into());
+    conn.execute(
+        "INSERT INTO folder_view (who, dir, custom, names, tree, updated) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(who, dir) DO UPDATE SET custom = ?3, names = ?4, tree = ?5, updated = ?6",
+        params![who, dir, view.custom as i64, names, view.tree.map(|t| t as i64), now()],
+    )?;
+    Ok(())
+}
+
+/// An item of a folder got another name: it keeps its place in the own
+/// order of every person.
+fn view_rename_item(conn: &Connection, dir: &str, old: &str, new: &str) -> rusqlite::Result<()> {
+    let rows: Vec<(String, String)> = {
+        let mut stmt = conn.prepare("SELECT who, names FROM folder_view WHERE dir = ?1 AND names <> '[]'")?;
+        let rows = stmt.query_map([dir], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (who, names) in rows {
+        let mut names: Vec<String> = serde_json::from_str(&names).unwrap_or_default();
+        if !names.iter().any(|n| n == old) {
+            continue;
+        }
+        names.retain(|n| n != new);
+        for name in names.iter_mut().filter(|n| *n == old) {
+            *name = new.to_string();
+        }
+        let names = serde_json::to_string(&names).unwrap_or_else(|_| "[]".into());
+        conn.execute("UPDATE folder_view SET names = ?3 WHERE who = ?1 AND dir = ?2", params![who, dir, names])?;
+    }
     Ok(())
 }
 
@@ -683,6 +780,57 @@ pub fn index_get(conn: &Connection, path: &str) -> rusqlite::Result<Option<Index
 pub fn index_children(conn: &Connection, folder: &str) -> rusqlite::Result<Vec<IndexRow>> {
     let mut stmt = conn.prepare_cached("SELECT path, dir, size, mtime FROM storage_index WHERE parent = ?1")?;
     let rows = stmt.query_map([folder], index_row)?;
+    rows.collect()
+}
+
+/// A folder as the tree of folders shows it.
+pub struct FolderRow {
+    /// Path as on disk.
+    pub path: String,
+    pub mtime: i64,
+    /// The name people see, when it differs from the name on disk.
+    pub label: Option<String>,
+    /// Private for this person (`admin` or `u<id>`).
+    pub private_of: Option<String>,
+    /// There are folders inside.
+    pub kids: bool,
+}
+
+const FOLDER_COLUMNS: &str = "s.path, s.mtime, m.label, m.private_of,
+    EXISTS(SELECT 1 FROM storage_index c WHERE c.parent = s.path AND c.dir = 1)";
+
+fn folder_row(r: &rusqlite::Row) -> rusqlite::Result<FolderRow> {
+    Ok(FolderRow { path: r.get(0)?, mtime: r.get(1)?, label: r.get(2)?, private_of: r.get(3)?, kids: r.get::<_, i64>(4)? != 0 })
+}
+
+/// The folders lying directly in a folder.
+pub fn index_subfolders(conn: &Connection, folder: &str) -> rusqlite::Result<Vec<FolderRow>> {
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {FOLDER_COLUMNS} FROM storage_index s LEFT JOIN meta m ON m.path = s.path
+         WHERE s.parent = ?1 AND s.dir = 1"
+    ))?;
+    let rows = stmt.query_map([folder], folder_row)?;
+    rows.collect()
+}
+
+/// The folders deeper than directly in a folder, the shallow ones first,
+/// `take` at most.
+pub fn index_folders_below(conn: &Connection, folder: &str, take: usize) -> rusqlite::Result<Vec<FolderRow>> {
+    let depth = "length(s.path) - length(replace(s.path, '/', ''))";
+    if folder.is_empty() {
+        let mut stmt = conn.prepare_cached(&format!(
+            "SELECT {FOLDER_COLUMNS} FROM storage_index s LEFT JOIN meta m ON m.path = s.path
+             WHERE s.dir = 1 AND s.parent <> '' ORDER BY {depth}, s.path LIMIT ?1"
+        ))?;
+        let rows = stmt.query_map([take as i64], folder_row)?;
+        return rows.collect();
+    }
+    let (from, to) = below(folder);
+    let mut stmt = conn.prepare_cached(&format!(
+        "SELECT {FOLDER_COLUMNS} FROM storage_index s LEFT JOIN meta m ON m.path = s.path
+         WHERE s.dir = 1 AND s.path >= ?1 AND s.path < ?2 AND s.parent <> ?3 ORDER BY {depth}, s.path LIMIT ?4"
+    ))?;
+    let rows = stmt.query_map(params![from, to, folder, take as i64], folder_row)?;
     rows.collect()
 }
 

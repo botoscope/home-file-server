@@ -22,6 +22,7 @@
     sel: new Set(), // names selected in the current folder
     anchor: null,   // name ticked last: the other end of a Shift + click range
     flash: null,    // { dir, name }: the row to point at when that folder is drawn
+    page: 0,        // which page of a long folder is shown, counted from 0
   };
 
   // ------------------------------------------------------------ helpers
@@ -147,6 +148,12 @@
     return via ? t('via_actor', { who: name, name: via }) : name;
   }
 
+  // How deep a row of a tree stands; the stylesheet shifts it by this.
+  function setDepth(el, depth) {
+    el.style.setProperty('--depth', String(depth));
+    return el;
+  }
+
   function isMobile() {
     return window.matchMedia('(max-width: 640px)').matches;
   }
@@ -155,12 +162,14 @@
   // root), then by name. By size or by date: folders and files together,
   // since a folder has a size of its own; what is not counted yet goes last.
   // Without `sort`: by name, A to Z.
+  function byShownName(a, b) {
+    return shown(a).localeCompare(shown(b), S.lang, { numeric: true, sensitivity: 'base' });
+  }
+
   function sortEntries(entries, dir, sort) {
     const by = sort ? sort.by : 'name';
     const turn = sort && sort.desc ? -1 : 1;
-    const byName = function (a, b) {
-      return shown(a).localeCompare(shown(b), S.lang, { numeric: true, sensitivity: 'base' });
-    };
+    const byName = byShownName;
     return entries.sort(function (a, b) {
       if (by === 'name') {
         const pa = isProtected(dir, a) ? 0 : 1;
@@ -177,6 +186,26 @@
     });
   }
 
+  // The person's own order of a folder: every item knows its place (`pos`);
+  // what came into the folder later has none and goes to the end, by name.
+  function sortOwn(entries) {
+    return entries.sort(function (a, b) {
+      if ((a.pos == null) !== (b.pos == null)) return a.pos == null ? 1 : -1;
+      if (a.pos != null && a.pos !== b.pos) return a.pos - b.pos;
+      return byShownName(a, b);
+    });
+  }
+
+  function ownOrder(data) {
+    return !!(data && data.view && data.view.custom);
+  }
+
+  // Puts a fresh listing into the order the person looks at it in.
+  function arrange(data, path) {
+    if (ownOrder(data)) sortOwn(data.entries);
+    else sortEntries(data.entries, path, st.sort);
+  }
+
   // The chosen order is kept in the browser, one for all folders. The
   // first click on Size or Modified shows the biggest or the newest first.
   const SORT_KEY = 'fs_sort';
@@ -191,9 +220,19 @@
   st.sort = loadSort();
 
   function setSort(by) {
-    st.sort = { by: by, desc: st.sort.by === by ? !st.sort.desc : SORT_FIRST_DESC[by] };
+    // A click on a column header leaves the person's own order: the order
+    // itself is kept and comes back with its switch.
+    const own = st.view === 'files' && ownOrder(st.listing);
+    st.sort = { by: by, desc: own ? SORT_FIRST_DESC[by] : st.sort.by === by ? !st.sort.desc : SORT_FIRST_DESC[by] };
     try { localStorage.setItem(SORT_KEY, by + ':' + (st.sort.desc ? 'desc' : 'asc')); } catch (e) { /* kept until the page is closed */ }
     if (!st.listing || st.view !== 'files') return;
+    if (own) {
+      st.listing.view.custom = false;
+      saveView({ custom: false });
+    }
+    // In a folder of several pages the ticked rows would scatter over them.
+    if (pageCount() > 1) st.sel.clear();
+    st.page = 0;
     sortEntries(st.listing.entries, st.path, st.sort);
     renderFiles();
     const again = document.querySelector('.sort-btn[data-sort="' + by + '"]');
@@ -606,6 +645,10 @@
     const header = h('header', { class: 'top' });
     const finder = search.mount(header);
     append(header, [
+      h('button', {
+        class: 'icon-btn side-toggle', type: 'button', title: S.tree_title, 'aria-label': S.tree_title,
+        onclick: function () { tree.show(!document.body.classList.contains('side-open')); },
+      }, ico('tree')),
       h('a', { class: 'brand', href: '#/' }, ico('logo'), h('span', { text: S.app_title })),
       finder.box,
       finder.opener,
@@ -613,7 +656,11 @@
       h('button', { class: 'btn ghost user-btn', type: 'button', onclick: function (e) { userMenu(e.currentTarget); } },
         ico('user'), h('span', { class: 'user-name', text: name }), ico('chev_down', 'small'))]);
     $app.appendChild(header);
-    $app.appendChild(h('main', { id: 'main' }));
+    const side = h('aside', { class: 'side', id: 'side' });
+    $app.appendChild(h('div', { class: 'shell' }, side, h('main', { id: 'main' })));
+    // On a narrow screen the tree slides in over the page; a tap beside it puts it away.
+    $app.appendChild(h('div', { class: 'side-shade', onclick: function () { tree.show(false); } }));
+    tree.mount(side);
     uploads.mount();
   }
 
@@ -640,17 +687,27 @@
     if (!st.user) return;
     const target = parseHash();
     if (target.view !== 'files' || target.path !== player.dir()) player.stop();
+    tree.show(false);
     if (target.view === 'log' && st.user.admin) {
       st.view = 'log';
       renderLog();
+      tree.sync();
     } else if (target.view === 'settings') {
       st.view = 'settings';
       renderSettings();
+      tree.sync();
     } else {
-      if (st.view !== 'files' || st.path !== target.path) st.sel.clear();
+      if (st.view !== 'files' || st.path !== target.path) {
+        st.sel.clear();
+        st.page = 0;
+      }
       st.view = 'files';
       st.path = target.path;
       st.listing = null;
+      // Until the folder asked for arrives, the list on the screen is the
+      // old one: it must not take clicks meant for a folder that is gone.
+      const old = document.getElementById('main');
+      if (old) old.classList.add('stale');
       loadFiles();
     }
     window.scrollTo(0, 0);
@@ -688,6 +745,134 @@
     return nav;
   }
 
+  // ------------------------------------------------- the tree of folders
+  // Always at the side: every folder of the storage, opened level by level
+  // with the plus signs, as in a file manager. A click on a name goes
+  // there. The way to the open folder is opened by itself.
+
+  const tree = (function () {
+    const levels = new Map(); // folder path -> the folders in it: [{ name, label, kids, private }]
+    const open = new Set();   // folders whose inside is shown
+    let host = null;
+    let nav = null;
+    let cameTo = null;        // the folder the way was opened for last
+    let token = 0;
+
+    function current() {
+      return st.view === 'files' ? st.path : null;
+    }
+
+    function wayTo(path) {
+      const way = [];
+      let acc = '';
+      (path ? path.split('/') : []).forEach(function (part) {
+        way.push(acc);
+        acc = joinPath(acc, part);
+      });
+      return way; // the folders above `path`, the storage itself first
+    }
+
+    function mount(el) {
+      host = el;
+      nav = h('nav', { class: 'tree', 'aria-label': S.tree_title });
+      host.textContent = '';
+      host.appendChild(h('div', { class: 'tree-title', text: S.tree_title }));
+      host.appendChild(nav);
+      levels.clear();
+      open.clear();
+      cameTo = null;
+    }
+
+    // Asks the server about every level on the screen and draws the tree.
+    async function sync() {
+      if (!host || !st.user) return;
+      const here = current();
+      if (here !== null && here !== cameTo) {
+        wayTo(here).forEach(function (path) { if (path) open.add(path); });
+        cameTo = here;
+      }
+      const paths = [''].concat(Array.from(open));
+      const mine = ++token;
+      let data;
+      try {
+        data = await api('POST', '/api/tree', { paths: paths });
+      } catch (e) {
+        return; // the tree stays as it was; the list tells about the trouble
+      }
+      if (mine !== token || !host) return;
+      levels.clear();
+      paths.forEach(function (path) {
+        if (data.levels[path]) levels.set(path, data.levels[path]);
+        else open.delete(path); // the folder is gone
+      });
+      paint(true);
+    }
+
+    async function toggle(path) {
+      if (open.has(path)) {
+        open.delete(path);
+        paint(false);
+        return;
+      }
+      open.add(path);
+      if (!levels.has(path)) {
+        try {
+          const data = await api('POST', '/api/tree', { paths: [path] });
+          if (data.levels[path]) levels.set(path, data.levels[path]);
+        } catch (e) {
+          open.delete(path);
+          toast(errText(e), 'error');
+        }
+      }
+      paint(false);
+      const again = nav.querySelector('.tree-plus[data-path="' + CSS.escape(path) + '"]');
+      if (again) again.focus();
+    }
+
+    function branch(parent, depth, out) {
+      const folders = sortEntries((levels.get(parent) || []).map(function (f) { return Object.assign({ dir: true }, f); }), parent);
+      folders.forEach(function (folder) {
+        const path = joinPath(parent, folder.name);
+        const isOpen = open.has(path) && levels.has(path);
+        const here = path === current();
+        const plus = folder.kids
+          ? h('button', {
+            class: 'tree-plus', type: 'button', 'data-path': path, 'aria-expanded': isOpen ? 'true' : 'false',
+            title: isOpen ? S.tree_collapse : S.tree_expand, 'aria-label': (isOpen ? S.tree_collapse : S.tree_expand) + ': ' + shown(folder),
+            onclick: function () { toggle(path); },
+          }, ico(isOpen ? 'minus_box' : 'plus_box'))
+          : h('span', { class: 'tree-plus none' });
+        out.appendChild(setDepth(h('div', { class: 'tree-row' + (here ? ' current' : '') },
+          plus,
+          h('a', { class: 'tree-link', href: pathHash(path), title: shown(folder), 'aria-current': here ? 'page' : null },
+            ico('t_folder', 'ft ft-folder'),
+            h('span', { class: 'tree-name', text: shown(folder) }),
+            folder.private ? ico('lock', 'small tree-lock') : null)), Math.min(depth, 14)));
+        if (isOpen) branch(path, depth + 1, out);
+      });
+    }
+
+    function paint(reveal) {
+      if (!nav) return;
+      nav.textContent = '';
+      const atRoot = current() === '';
+      nav.appendChild(setDepth(h('div', { class: 'tree-row root' + (atRoot ? ' current' : '') },
+        h('a', { class: 'tree-link', href: '#/', 'aria-current': atRoot ? 'page' : null },
+          ico('home'), h('span', { class: 'tree-name', text: S.root_name }))), 0));
+      branch('', 0, nav);
+      if (!reveal) return;
+      const row = nav.querySelector('.tree-row.current');
+      if (row && row.scrollIntoView) row.scrollIntoView({ block: 'nearest' });
+    }
+
+    // The narrow-screen drawer.
+    function show(on) {
+      document.body.classList.toggle('side-open', !!on);
+    }
+
+    return { mount: mount, sync: sync, show: show };
+  })();
+
   // -------------------------------------------------------------- files
 
   let reloadTimer = null;
@@ -718,18 +903,19 @@
       return;
     }
     if (!st.user || st.view !== 'files' || path !== st.path) return;
-    sortEntries(data.entries, path, st.sort);
+    arrange(data, path);
     st.listing = data;
     const names = new Set(data.entries.map(function (e) { return e.name; }));
     st.sel.forEach(function (name) { if (!names.has(name)) st.sel.delete(name); });
     renderFiles();
+    tree.sync();
   }
 
   // Files put into the folder with Explorer show up without a manual reload:
   // the open folder is re-read quietly while the page is visible, and drawn
   // again only when something has changed.
   async function quietRefresh() {
-    if (!st.user || st.view !== 'files' || !st.listing || document.hidden || overlays.length) return;
+    if (!st.user || st.view !== 'files' || !st.listing || document.hidden || overlays.length || drag.on || viewSaves) return;
     const path = st.path;
     let data;
     try {
@@ -738,13 +924,14 @@
       if (e.code === 'not_found' && st.view === 'files' && path === st.path && !overlays.length) loadFiles();
       return;
     }
-    if (!st.user || st.view !== 'files' || path !== st.path || overlays.length) return;
-    sortEntries(data.entries, path, st.sort);
+    if (!st.user || st.view !== 'files' || path !== st.path || overlays.length || drag.on || viewSaves) return;
+    arrange(data, path);
     if (JSON.stringify(data) === JSON.stringify(st.listing)) return;
     st.listing = data;
     const names = new Set(data.entries.map(function (e) { return e.name; }));
     st.sel.forEach(function (name) { if (!names.has(name)) st.sel.delete(name); });
     renderFiles();
+    tree.sync();
   }
 
   setInterval(quietRefresh, REFRESH_MS);
@@ -757,6 +944,12 @@
 
   function renderFiles() {
     const data = st.listing;
+    // The row somebody came for may be on another page of a long folder.
+    if (st.flash && st.flash.dir === st.path) {
+      const at = data.entries.findIndex(function (e) { return e.name === st.flash.name; });
+      if (at >= 0) st.page = Math.floor(at / pageSize());
+    }
+    st.page = Math.max(0, Math.min(st.page, pageCount() - 1));
     const main = mainEl('files');
     const head = h('div', { class: 'files-head' }, crumbs(st.path, null, data.crumbs));
     const own = Object.assign({
@@ -803,11 +996,14 @@
         ico('t_folder', 'ft ft-folder big'),
         h('p', { class: 'empty-title', text: S.empty_folder }),
         h('p', { class: 'muted', text: can(P.UPLOAD) ? S.empty_hint_rw : S.empty_hint_ro })));
-      player.mount(playerHost, st.path, sortEntries(data.entries.slice(), st.path));
+      player.mount(playerHost, st.path, playOrder(data));
       return;
     }
 
-    const list = h('div', { class: 'list', role: 'list' });
+    const byHand = ownOrder(data);
+    const pages = pageCount();
+    if (pages > 1) main.appendChild(pager('top'));
+    const list = h('div', { class: 'list' + (byHand ? ' own-order' : ''), role: 'list' });
     const headCell = h('span', { class: 'c-check' });
     headCheck = null;
     if ((can(P.MOVE) || can(P.DELETE)) && selectableEntries().length) {
@@ -821,7 +1017,7 @@
     }
     // The column headers sort the list; a second click turns the order round.
     const sortHead = function (cls, by, text) {
-      const on = st.sort.by === by;
+      const on = !byHand && st.sort.by === by;
       const tip = on ? (st.sort.desc ? S.sort_down : S.sort_up) : S.sort_by;
       return h('span', { class: cls },
         h('button', {
@@ -836,11 +1032,389 @@
       sortHead('c-size', 'size', S.col_size),
       sortHead('c-date', 'date', S.col_date),
       h('span', { class: 'c-more' })));
-    data.entries.forEach(function (entry) { list.appendChild(renderRow(entry)); });
+    const below = data.view && data.view.tree ? belowMap(data.below || []) : null;
+    pageEntries().forEach(function (entry) {
+      list.appendChild(renderRow(entry));
+      if (below && entry.dir) appendBelow(list, below, entry.name, 1);
+    });
     main.appendChild(list);
+    if (below && data.below_cut) main.appendChild(h('p', { class: 'list-note muted', text: S.tree_cut }));
+    if (pages > 1) main.appendChild(pager('bottom'));
     syncHeadCheck();
-    player.mount(playerHost, st.path, sortEntries(data.entries.slice(), st.path));
+    player.mount(playerHost, st.path, playOrder(data));
+    drag.paint();
     flashRow();
+  }
+
+  // The player goes through a folder by name, whatever column the list is
+  // sorted by; in the person's own order it follows that order.
+  function playOrder(data) {
+    const copy = data.entries.slice();
+    return ownOrder(data) ? copy : sortEntries(copy, st.path);
+  }
+
+  // ----------------------------------------------- pages of a long folder
+  // A folder with more items than the general setting allows is shown in
+  // pages, so that thousands of rows do not slow the browser down.
+
+  function pageSize() {
+    const size = st.listing && st.listing.page_size;
+    return size > 0 ? size : 100;
+  }
+
+  function pageCount() {
+    return Math.max(1, Math.ceil(st.listing.entries.length / pageSize()));
+  }
+
+  function pageEntries() {
+    const size = pageSize();
+    return st.listing.entries.slice(st.page * size, (st.page + 1) * size);
+  }
+
+  // Ticked rows do not follow to another page: what is acted on is always
+  // in front of the person.
+  function goPage(page, where) {
+    if (!st.listing) return;
+    st.page = page;
+    st.sel.clear();
+    renderFiles();
+    if (where === 'bottom') window.scrollTo(0, 0);
+    const again = document.querySelector('.pager[data-where="' + where + '"] .pager-btn.on');
+    if (again && !drag.on) again.focus({ preventScroll: true });
+  }
+
+  function pager(where) {
+    const pages = pageCount();
+    const size = pageSize();
+    const total = st.listing.entries.length;
+    const nav = h('nav', { class: 'pager', 'aria-label': S.page_title, 'data-where': where });
+    const button = function (page, content, label, cls) {
+      const off = page < 0 || page >= pages;
+      const el = h('button', {
+        class: 'pager-btn' + (cls ? ' ' + cls : '') + (page === st.page ? ' on' : ''), type: 'button',
+        title: label, 'aria-label': label, 'aria-current': page === st.page ? 'page' : null,
+        'data-page': off ? null : String(page),
+        onclick: function () { if (page !== st.page) goPage(page, where); },
+      }, content);
+      el.disabled = off;
+      return el;
+    };
+    nav.appendChild(button(st.page - 1, ico('chev_left'), S.page_prev, 'step'));
+    // First, last and the pages around the open one; gaps are dots.
+    const near = isMobile() ? 1 : 2;
+    let last = -1;
+    for (let page = 0; page < pages; page++) {
+      if (page !== 0 && page !== pages - 1 && Math.abs(page - st.page) > near) continue;
+      if (page - last > 1) nav.appendChild(h('span', { class: 'pager-gap', text: '…' }));
+      nav.appendChild(button(page, String(page + 1), t('page_n', { n: page + 1 })));
+      last = page;
+    }
+    nav.appendChild(button(st.page + 1, ico('chev_right'), S.page_next, 'step'));
+    nav.appendChild(h('span', {
+      class: 'pager-range',
+      text: t('page_range', {
+        from: (st.page * size + 1).toLocaleString(S.locale),
+        to: Math.min(total, (st.page + 1) * size).toLocaleString(S.locale),
+        total: total.toLocaleString(S.locale),
+      }),
+    }));
+    return nav;
+  }
+
+  // ------------------------------------------------ subfolders as a tree
+  // With the switch on, every folder of the list has its subfolders under
+  // it, shifted to the right, all the way down. They are for looking and
+  // for going there; what can be done with a folder is in its own folder.
+
+  function belowMap(below) {
+    const map = new Map();
+    below.forEach(function (item) {
+      const cut = item.path.lastIndexOf('/');
+      const parent = item.path.slice(0, cut);
+      const entry = Object.assign({ name: item.path.slice(cut + 1), dir: true, kind: 'folder' }, item);
+      if (!map.has(parent)) map.set(parent, []);
+      map.get(parent).push(entry);
+    });
+    map.forEach(function (kids) { sortEntries(kids, '/', ownOrder(st.listing) ? null : st.sort); });
+    return map;
+  }
+
+  function appendBelow(list, below, parent, depth) {
+    (below.get(parent) || []).forEach(function (sub) {
+      list.appendChild(renderSubRow(sub, depth));
+      appendBelow(list, below, sub.path, depth + 1);
+    });
+  }
+
+  function renderSubRow(sub, depth) {
+    const size = sub.size == null ? null : fmtSize(sub.size);
+    const row = setDepth(h('div', { class: 'row sub-row', role: 'listitem' }), Math.min(depth, 12));
+    row.dataset.sub = sub.path;
+    row.appendChild(h('span', { class: 'c-check' }));
+    row.appendChild(h('span', { class: 'c-icon' }));
+    row.appendChild(h('span', { class: 'c-name' },
+      h('span', { class: 'name-line' },
+        ico('t_folder', 'ft ft-folder sub-ico'),
+        h('a', { class: 'name', href: pathHash(joinPath(st.path, sub.path)), text: shown(sub) }),
+        privateChip(sub),
+        countChip(sub)),
+      h('span', { class: 'sub', text: S.folder_label + (size ? ' · ' + size : '') + ' · ' + fmtDate(sub.mtime) })));
+    row.appendChild(h('span', { class: 'c-size', text: size || '—' }));
+    row.appendChild(h('span', { class: 'c-date', text: fmtDate(sub.mtime) }));
+    row.appendChild(h('span', { class: 'c-more' }));
+    return row;
+  }
+
+  // ------------------------------------------- how a person sees a folder
+  // The person's own order of the open folder and the switch of the tree
+  // are kept on the server, one set per person and folder.
+
+  let viewSaves = 0; // changes on their way to the server: the quiet re-read waits for them
+
+  function saveView(change) {
+    const dir = st.path;
+    viewSaves++;
+    return api('POST', '/api/view', Object.assign({ dir: dir }, change)).then(function () {
+      viewSaves--;
+    }, function (e) {
+      viewSaves--;
+      toast(errText(e), 'error');
+      if (st.view === 'files' && st.path === dir) loadFiles();
+    });
+  }
+
+  function allNames() {
+    return st.listing.entries.map(function (e) { return e.name; });
+  }
+
+  // Switching the own order on for the first time starts from the order
+  // on the screen; later it brings back what the person arranged.
+  function setOwnOrder(on) {
+    if (!st.listing) return;
+    const view = st.listing.view;
+    const change = { custom: on };
+    if (on && !view.ordered) change.order = allNames();
+    view.custom = on;
+    if (on) view.ordered = true;
+    st.sel.clear();
+    st.page = 0;
+    saveView(change).then(function () {
+      if (st.view === 'files') loadFiles();
+    });
+  }
+
+  function setTree(on) {
+    if (!st.listing) return;
+    st.listing.view.tree = on;
+    saveView({ tree: on }).then(function () {
+      if (st.view === 'files') loadFiles();
+    });
+  }
+
+  // Moves an item of the open folder to stand before another one (or to
+  // the very end) and remembers the new order.
+  function moveEntry(name, beforeName) {
+    if (!st.listing) return false;
+    const entries = st.listing.entries;
+    const from = entries.findIndex(function (e) { return e.name === name; });
+    if (from < 0 || name === beforeName) return false;
+    const moved = entries.splice(from, 1)[0];
+    const to = beforeName == null ? entries.length : entries.findIndex(function (e) { return e.name === beforeName; });
+    entries.splice(to < 0 ? entries.length : to, 0, moved);
+    if (entries.indexOf(moved) === from) return false;
+    entries.forEach(function (e, i) { e.pos = i; });
+    saveView({ order: allNames() });
+    return true;
+  }
+
+  // Dragging a row by its handle, with the mouse or a finger. The listeners
+  // sit on the window, so the drag lives through a redraw of the list:
+  // holding the row over a page button turns the page.
+  const drag = (function () {
+    const EDGE = 70;      // pixels from the edge of the window where the page scrolls by itself
+    const FLIP_MS = 650;  // hold over a page button this long to turn the page
+    let name = null;
+    let ghost = null;
+    let target = null;    // { before: name or null }
+    let point = { x: 0, y: 0 };
+    let from = { x: 0, y: 0 }; // where the row was taken
+    let scroller = null;
+    let flip = null;      // { page, timer }
+
+    function topRows() {
+      return Array.prototype.slice.call(document.querySelectorAll('.list .row[data-name]'));
+    }
+
+    function clearMarks() {
+      document.querySelectorAll('.drop-before, .drop-after').forEach(function (row) {
+        row.classList.remove('drop-before', 'drop-after');
+      });
+    }
+
+    // The item the dragged row would stand before, by the height of the
+    // pointer: a folder with its subfolders under it counts as one block.
+    function aim() {
+      clearMarks();
+      target = null;
+      const rows = topRows();
+      if (!rows.length) return;
+      // Above the list means the top of the page, below it the end; a row
+      // carried aside of the list (over the tree of folders) goes nowhere.
+      const listBox = rows[0].parentNode.getBoundingClientRect();
+      if (point.x < listBox.left - 20 || point.x > listBox.right + 20) return;
+      let at = rows.length;
+      for (let i = 0; i < rows.length; i++) {
+        const top = rows[i].getBoundingClientRect().top;
+        const bottom = i + 1 < rows.length ? rows[i + 1].getBoundingClientRect().top : listBox.bottom;
+        if (point.y < (top + bottom) / 2) { at = i; break; }
+      }
+      if (at < rows.length) {
+        target = { before: rows[at].dataset.name };
+        rows[at].classList.add('drop-before');
+      } else {
+        // After the last row of this page: before the first of the next.
+        const next = st.listing.entries[(st.page + 1) * pageSize()];
+        target = { before: next ? next.name : null };
+        const all = document.querySelectorAll('.list .row:not(.list-head)');
+        if (all.length) all[all.length - 1].classList.add('drop-after');
+      }
+    }
+
+    function overPager() {
+      const el = document.elementFromPoint(point.x, point.y);
+      const button = el && el.closest ? el.closest('.pager-btn[data-page]') : null;
+      const page = button ? Number(button.dataset.page) : -1;
+      if (page < 0 || page === st.page) {
+        if (flip) { clearTimeout(flip.timer); flip = null; }
+        return;
+      }
+      if (flip && flip.page === page) return;
+      if (flip) clearTimeout(flip.timer);
+      flip = {
+        page: page,
+        timer: setTimeout(function () {
+          flip = null;
+          st.page = page;
+          renderFiles();
+          aim();
+        }, FLIP_MS),
+      };
+    }
+
+    function move(e) {
+      point = { x: e.clientX, y: e.clientY };
+      ghost.style.transform = 'translate(' + (point.x + 14) + 'px, ' + (point.y + 10) + 'px)';
+      aim();
+      overPager();
+    }
+
+    function stop() {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', drop);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('keydown', key, true);
+      clearInterval(scroller);
+      if (flip) clearTimeout(flip.timer);
+      flip = null;
+      if (ghost) ghost.remove();
+      ghost = null;
+      document.body.classList.remove('dragging');
+      clearMarks();
+      const was = name;
+      name = null;
+      return was;
+    }
+
+    function drop() {
+      const goal = target;
+      const was = stop();
+      if (goal && moveEntry(was, goal.before)) {
+        // The row may have gone to another page: follow it there.
+        const at = st.listing.entries.findIndex(function (e) { return e.name === was; });
+        const page = Math.floor(at / pageSize());
+        if (page !== st.page) st.flash = { dir: st.path, name: was };
+        st.page = page;
+      }
+      renderFiles();
+    }
+
+    function cancel() {
+      stop();
+      renderFiles();
+    }
+
+    function key(e) {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancel();
+    }
+
+    function start(e, entry) {
+      if (name !== null || !st.listing || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      e.preventDefault();
+      // A finger keeps its events on the element it touched first; let them
+      // go to whatever is under it, as with a mouse.
+      try { e.target.releasePointerCapture(e.pointerId); } catch (err) { /* was not captured */ }
+      name = entry.name;
+      point = { x: e.clientX, y: e.clientY };
+      from = point;
+      ghost = h('div', { class: 'drag-ghost' }, ico('t_' + entry.kind, 'ft ft-' + entry.kind), h('span', { text: shown(entry) }));
+      document.body.appendChild(ghost);
+      document.body.classList.add('dragging');
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', drop);
+      window.addEventListener('pointercancel', cancel);
+      window.addEventListener('keydown', key, true);
+      scroller = setInterval(function () {
+        // A row taken near the edge of the window does not run away at once:
+        // the page scrolls only when the row has been carried some way.
+        const carried = Math.abs(point.y - from.y) > 24;
+        const step = point.y < EDGE + 60 ? -14 : point.y > window.innerHeight - EDGE ? 14 : 0;
+        if (!step || !carried || flip) return;
+        window.scrollBy(0, step);
+        aim();
+      }, 16);
+      paint();
+      move(e);
+    }
+
+    // After a redraw: the dragged row is shown as taken out.
+    function paint() {
+      if (name === null) return;
+      topRows().forEach(function (row) { row.classList.toggle('dragged', row.dataset.name === name); });
+    }
+
+    return {
+      start: start,
+      paint: paint,
+      get on() { return name !== null; },
+    };
+  })();
+
+  // The handle of a row in the own order: drag it, or press the arrow keys.
+  function gripCell(entry) {
+    const grip = h('button', {
+      class: 'grip', type: 'button', title: S.drag_handle, 'aria-label': shown(entry) + ': ' + S.drag_handle,
+    }, ico('grip'));
+    grip.addEventListener('pointerdown', function (e) { drag.start(e, entry); });
+    grip.addEventListener('keydown', function (e) {
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+      e.preventDefault();
+      if (!st.listing) return;
+      const entries = st.listing.entries;
+      const at = entries.indexOf(entry);
+      const before = e.key === 'ArrowUp' ? entries[at - 1] : entries[at + 2];
+      if (e.key === 'ArrowUp' ? at <= 0 : at >= entries.length - 1) return;
+      if (!moveEntry(entry.name, before ? before.name : null)) return;
+      st.page = Math.floor(entries.indexOf(entry) / pageSize());
+      renderFiles();
+      const rows = document.querySelectorAll('.list .row[data-name]');
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].dataset.name === entry.name) rows[i].querySelector('.grip').focus();
+      }
+    });
+    return grip;
   }
 
   // The checkbox in the list header: ticks or clears every row at once.
@@ -848,7 +1422,7 @@
 
   // Everything that can be ticked: the permanent folder cannot.
   function selectableEntries() {
-    return st.listing.entries.filter(function (e) { return !isProtected(st.path, e); });
+    return pageEntries().filter(function (e) { return !isProtected(st.path, e); });
   }
 
   function syncHeadCheck() {
@@ -1014,7 +1588,7 @@
       const folder = hit.dir ? hit.path : hit.folder;
       close();
       st.flash = hit.dir ? null : { dir: folder, name: hit.name };
-      if (st.view === 'files' && st.path === folder && st.listing) flashRow();
+      if (st.view === 'files' && st.path === folder && st.listing) renderFiles(); // turns to the page the file is on
       else location.hash = pathHash(folder);
     }
 
@@ -1515,8 +2089,25 @@
         ico('upload'), h('span', { text: S.upload })));
     }
     if (can(P.MKDIR)) {
-      bar.appendChild(h('button', { class: 'btn', type: 'button', onclick: function () { newFolder(st.path, loadFiles); } },
-        ico('folder_plus'), h('span', { text: S.new_folder })));
+      bar.appendChild(h('button', { class: 'btn new-folder-btn', type: 'button', title: S.new_folder, onclick: function () { newFolder(st.path, loadFiles); } },
+        ico('folder_plus'), h('span', { class: 'btn-text', text: S.new_folder })));
+    }
+    // How this person sees this folder: their own order, subfolders as a tree.
+    const view = st.listing && st.listing.view;
+    if (view && st.listing.entries.length) {
+      const toggle = function (icon, text, tip, on, cls, onclick) {
+        return h('button', {
+          class: 'btn compact view-toggle ' + cls + (on ? ' on' : ''), type: 'button', title: tip,
+          'aria-pressed': on ? 'true' : 'false', onclick: onclick,
+        }, ico(icon), h('span', { class: 'btn-text', text: text }));
+      };
+      bar.appendChild(h('span', { class: 'grow' }));
+      if (st.listing.entries.length > 1) {
+        bar.appendChild(toggle('grip', S.own_order, S.own_order_title, view.custom, 'own-toggle', function () { setOwnOrder(!view.custom); }));
+      }
+      if (view.tree || st.listing.entries.some(function (e) { return e.dir; })) {
+        bar.appendChild(toggle('tree', S.tree_view, S.tree_view_title, view.tree, 'tree-toggle', function () { setTree(!view.tree); }));
+      }
     }
     if (bar.childNodes.length) barHost.appendChild(bar);
   }
@@ -1570,6 +2161,7 @@
     row.appendChild(check);
 
     row.appendChild(h('span', { class: 'c-icon' }, ico('t_' + entry.kind, 'ft ft-' + entry.kind)));
+    if (ownOrder(st.listing)) check.insertBefore(gripCell(entry), check.firstChild);
 
     const link = h('a', { class: 'name', href: entry.dir ? pathHash(path) : fileUrl(path), text: shown(entry) });
     link.addEventListener('click', function (e) {
@@ -2524,6 +3116,23 @@
       h('h3', { class: 'sub-title', text: S.settings_addr }),
       addresses,
       h('p', { class: 'field-hint', text: S.settings_addr_hint })));
+
+    // The list of files: pages of a long folder, subfolders as a tree
+    const pageInput = h('input', {
+      class: 'input short-input', type: 'number', name: 'page_size', value: String(config.page_size),
+      min: String(config.page_size_min), max: String(config.page_size_max), step: '1', inputmode: 'numeric', 'aria-label': S.settings_page_size,
+    });
+    const treeBox = h('input', { class: 'check', type: 'checkbox', name: 'tree_default' });
+    treeBox.checked = config.tree_default;
+    main.appendChild(h('section', { class: 'card section list-section' },
+      h('h2', { text: S.settings_list }),
+      h('label', { class: 'private-row' }, treeBox,
+        h('span', { class: 'private-text' },
+          h('span', { class: 'private-title', text: S.settings_tree }),
+          h('span', { class: 'field-hint', text: S.settings_tree_hint }))),
+      h('h3', { class: 'sub-title', text: S.settings_page_size }),
+      h('p', { class: 'field-hint', text: S.settings_page_size_hint }),
+      saveForm(pageInput, function () { return { page_size: Math.round(Number(pageInput.value)) || 0, tree_default: treeBox.checked }; })));
 
     // Users
     const usersHost = h('div', { class: 'users' });

@@ -164,7 +164,7 @@ fn unix_secs(time: io::Result<SystemTime>) -> i64 {
 
 /// After a change made through the server a listing waits this long at
 /// most for the totals of the folders to follow it.
-const LIST_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+pub const LIST_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 /// Lists a folder straight from disk and attaches the stored metadata.
 /// Runs on a blocking thread.

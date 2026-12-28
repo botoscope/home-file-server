@@ -456,6 +456,81 @@ check "journal: made through the program" '"via":"Claude Code"' "$KEYLOG"
 check "journal: key made" '"action":"agent_add"' "$KEYLOG"
 check "journal: key destroyed" '"action":"agent_remove"' "$KEYLOG"
 
+echo "== the look of a folder: own order, subfolders as a tree, pages"
+check "mkdir for the views" '"name":"Views"' "$(req rw POST /api/mkdir '{"dir":"","name":"Views"}')"
+for n in One Two; do req rw POST /api/mkdir "{\"dir\":\"Views\",\"name\":\"$n\"}" > /dev/null; done
+req rw POST /api/mkdir '{"dir":"Views/One","name":"Deep"}' > /dev/null
+req rw POST /api/mkdir '{"dir":"Views/One/Deep","name":"Deeper"}' > /dev/null
+for n in a b c; do put rw Views "$n.txt" "$TMP/a.txt" > /dev/null; done
+VL=$(req rw GET '/api/list?path=Views')
+check "at first: no own order, no tree, 100 on a page" '"view":{"custom":false,"ordered":false,"tree":false}' "$VL"
+check "the page size comes with the list" '"page_size":100' "$VL"
+refute "no places without an own order" '"pos"' "$VL"
+refute "no subfolders without the tree" '"below"' "$VL"
+check "view needs sign-in" 401 "$(req anon POST /api/view '{"dir":"Views","custom":true}')"
+check "tree needs sign-in" 401 "$(req anon POST /api/tree '{"paths":[""]}')"
+check "a missing folder has no view" not_found "$(req rw POST /api/view '{"dir":"Nowhere","custom":true}')"
+check "a path in the order is refused" bad_request "$(req rw POST /api/view '{"dir":"Views","order":["One/Deep"]}')"
+check "own order saved" '"ok":true' "$(req rw POST /api/view '{"dir":"Views","custom":true,"order":["c.txt","Two","a.txt","One","b.txt","c.txt"]}')"
+VL=$(req rw GET '/api/list?path=Views')
+check "the list tells the order is on" '"view":{"custom":true,"ordered":true,"tree":false}' "$VL"
+PLACES=$(printf '%s' "$VL" | head -1 | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const e=JSON.parse(s).entries;process.stdout.write(e.map((x)=>x.name+"="+x.pos).sort().join(" "))})')
+check "every item knows its place, a name given twice counts once" 'One=3 Two=1 a.txt=2 b.txt=4 c.txt=0' "$PLACES"
+check "a read-only person may have an own order too" '"ok":true' "$(req ro POST /api/view '{"dir":"Views","custom":true,"order":["b.txt","a.txt"]}')"
+check "it is their own: another person's order is not touched" 'One=3 Two=1 a.txt=2 b.txt=4 c.txt=0' "$(req rw GET '/api/list?path=Views' | head -1 | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const e=JSON.parse(s).entries;process.stdout.write(e.map((x)=>x.name+"="+x.pos).sort().join(" "))})')"
+check "the administrator sees the folder the usual way" '"view":{"custom":false,"ordered":false,"tree":false}' "$(req admin GET '/api/list?path=Views')"
+check "rename an ordered file" '"ok":true' "$(req rw POST /api/rename '{"path":"Views/a.txt","name":"z.txt"}')"
+check "the renamed file keeps its place" 'One=3 Two=1 b.txt=4 c.txt=0 z.txt=2' "$(req rw GET '/api/list?path=Views' | head -1 | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const e=JSON.parse(s).entries;process.stdout.write(e.map((x)=>x.name+"="+x.pos).sort().join(" "))})')"
+put rw Views new.txt "$TMP/a.txt" > /dev/null
+check "a file that came later has no place yet" 'new.txt=null' "$(req rw GET '/api/list?path=Views' | head -1 | node -e 'let s="";process.stdin.on("data",(d)=>s+=d).on("end",()=>{const e=JSON.parse(s).entries;process.stdout.write(e.map((x)=>x.name+"="+x.pos).sort().join(" "))})')"
+check "the order switched off" '"ok":true' "$(req rw POST /api/view '{"dir":"Views","custom":false}')"
+VL=$(req rw GET '/api/list?path=Views')
+check "off, but kept for the next time" '"view":{"custom":false,"ordered":true,"tree":false}' "$VL"
+refute "no places while it is off" '"pos"' "$VL"
+check "the tree switched on in one folder" '"ok":true' "$(req rw POST /api/view '{"dir":"Views","tree":true}')"
+VL=$(req rw GET '/api/list?path=Views')
+check "the list brings the deeper folders, the shallow first" '"path":"One/Deep"' "$VL"
+check "all the way down" '"path":"One/Deep/Deeper"' "$VL"
+refute "the folders of the list itself are not repeated below" '"path":"Two"' "$VL"
+check "nothing is cut in a small folder" '"below_cut":false' "$VL"
+refute "another folder is not shown as a tree" '"below"' "$(req rw GET '/api/list?path=Docs')"
+check "rename a folder with a view" '"ok":true' "$(req rw POST /api/rename '{"path":"Views","name":"Looks"}')"
+req rw POST /api/mkdir '{"dir":"","name":"Attic"}' > /dev/null
+check "move the folder with a view" '"done":1' "$(req rw POST /api/move '{"paths":["Views"],"dest":"Attic"}')"
+check "the view follows the moved folder" '"view":{"custom":false,"ordered":true,"tree":true}' "$(req rw GET '/api/list?path=Attic/Views')"
+TREE=$(req rw POST /api/tree '{"paths":["","Attic","Attic/Views","Attic/Views/One","Nowhere","../x"]}')
+check "tree: the top folders" '"name":"Attic"' "$TREE"
+check "tree: a folder under the name people see" '{"kids":true,"label":"Looks","name":"Views","private":false}' "$TREE"
+check "tree: a folder with folders inside says so" '{"kids":true,"label":null,"name":"One","private":false}' "$TREE"
+check "tree: a folder without them too" '{"kids":false,"label":null,"name":"Two","private":false}' "$TREE"
+check "tree: a deeper level" '"Attic/Views/One":[{"kids":true,"label":null,"name":"Deep","private":false}]' "$TREE"
+refute "tree: a missing folder is left out" 'Nowhere' "$TREE"
+refute "tree: files are not there" 'b.txt' "$TREE"
+check "a private folder inside" '"ok":true' "$(req rw POST /api/private '{"path":"Attic/Views/One/Deep","private":true}')"
+TREE=$(req ro POST /api/tree '{"paths":["Attic/Views/One","Attic/Views/One/Deep"]}')
+check "tree: another person's private folder is not there" '"Attic/Views/One":[]' "$TREE"
+refute "tree: and cannot be asked about" 'Deeper' "$TREE"
+check "the owner sees it marked" '"name":"Deep","private":true' "$(req rw POST /api/tree '{"paths":["Attic/Views/One"]}')"
+req ro POST /api/view '{"dir":"Attic/Views","tree":true}' > /dev/null
+refute "list as a tree: another person's private folder is not there" 'Deep' "$(req ro GET '/api/list?path=Attic/Views')"
+check "list as a tree: the owner has it, marked" '"path":"One/Deep","private":true' "$(req rw GET '/api/list?path=Attic/Views')"
+check "page size out of range refused" bad_page_size "$(req admin POST /api/admin/settings '{"page_size":5}')"
+check "page size too big refused" bad_page_size "$(req admin POST /api/admin/settings '{"page_size":1001}')"
+check "only the administrator sets it" 403 "$(req rw POST /api/admin/settings '{"page_size":50}')"
+check "page size and the tree for everybody saved" '"ok":true' "$(req admin POST /api/admin/settings '{"page_size":25,"tree_default":true}')"
+check "settings tell them" '"page_size":25' "$(req admin GET /api/admin/settings)"
+check "settings tell the tree too" '"tree_default":true' "$(req admin GET /api/admin/settings)"
+VL=$(req admin GET '/api/list?path=Attic/Views')
+check "the new page size reaches every list" '"page_size":25' "$VL"
+check "who has not chosen gets the tree" '"tree":true' "$VL"
+req rw POST /api/view '{"dir":"Docs","tree":false}' > /dev/null
+check "who has chosen keeps their choice" '"tree":false' "$(req rw GET '/api/list?path=Docs')"
+check "the general tree switched off again" '"ok":true' "$(req admin POST /api/admin/settings '{"page_size":100,"tree_default":false}')"
+check "delete the folder with a view" '"done":1' "$(req rw POST /api/delete '{"paths":["Attic/Views"]}')"
+check "mkdir with the same name" '"name":"Views"' "$(req rw POST /api/mkdir '{"dir":"Attic","name":"Views"}')"
+check "the new folder starts with no view of the old one" '"view":{"custom":false,"ordered":false,"tree":false}' "$(req rw GET '/api/list?path=Attic/Views')"
+req rw POST /api/delete '{"paths":["Attic"]}' > /dev/null
+
 echo "== delete and journal"
 check "delete file and folder" '"done":2' "$(req rw POST /api/delete "{\"paths\":[\"Docs/note (2).txt\",\"FromExplorer\"]}")"
 [ ! -e "$ROOT/FromExplorer" ] && ok "folder is gone from disk" || bad "folder is gone from disk"

@@ -228,7 +228,96 @@ textarea.input { height: auto; min-height: 92px; padding: 10px 12px; resize: ver
 .user-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 main { max-width: 1100px; margin: 0 auto; padding: 12px 16px 48px; }
+
+/* The tree of folders stands at the left of every page. */
+.shell { display: flex; align-items: flex-start; max-width: 1400px; margin: 0 auto; }
+.shell main { flex: 1 1 auto; min-width: 0; }
+.side {
+  position: sticky;
+  top: var(--top);
+  flex: none;
+  width: 272px;
+  height: calc(100vh - var(--top));
+  height: calc(100dvh - var(--top));
+  padding: 12px 6px 32px 10px;
+  overflow: auto;
+  border-right: 1px solid var(--line);
+}
+.side-toggle, .side-shade { display: none; }
+.tree-title { padding: 4px 8px 8px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.tree-row { display: flex; align-items: center; width: max-content; min-width: 100%; min-height: 32px; padding-left: calc(var(--depth) * 18px); }
+.tree-row.root { padding-left: 4px; }
+.tree-plus {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+}
+.tree-plus .ico svg { width: 16px; height: 16px; }
+.tree-plus.none { visibility: hidden; }
+.tree-link {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px 0 4px;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 14px;
+  text-decoration: none;
+}
+.tree-link .ico.ft svg { width: 20px; height: 20px; }
+.tree-link > .ico:not(.ft) { color: var(--muted); }
+.tree-name { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-row.current > .tree-link { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.tree-row.current > .tree-link > .ico:not(.ft) { color: var(--accent); }
+@media (hover: hover) {
+  .tree-plus:hover { background: var(--hover); color: var(--text); }
+  .tree-link:hover { background: var(--hover); }
+}
+
+/* A narrow window: the tree slides in from the left by the button in the header. */
+@media (max-width: 1000px) {
+  .side-toggle { display: inline-flex; flex: none; margin-left: -6px; }
+  .side {
+    position: fixed;
+    left: 0;
+    top: var(--top);
+    bottom: 0;
+    z-index: 30;
+    width: min(320px, 86vw);
+    height: auto;
+    background: var(--card);
+    box-shadow: 8px 0 24px rgba(18, 26, 44, .16);
+    transform: translateX(-104%);
+    visibility: hidden;
+    transition: transform .18s ease, visibility 0s .18s;
+  }
+  body.side-open .side { transform: none; visibility: visible; transition: transform .18s ease; }
+  body.side-open .side-shade { display: block; position: fixed; left: 0; right: 0; top: var(--top); bottom: 0; z-index: 29; background: rgba(14, 19, 30, .48); }
+  .tree-row { min-height: 42px; }
+  .tree-link { height: 40px; font-size: 15px; }
+  .tree-plus { width: 38px; height: 40px; }
+  .tree-plus .ico svg { width: 18px; height: 18px; }
+  .tree-name { max-width: 60vw; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .side { transition: none; }
+}
 body.has-uploads main { padding-bottom: 140px; }
+/* The list of the folder that was open, while the next one is on its way:
+   it takes no clicks, and fades if the wait gets long. */
+main.stale { pointer-events: none; opacity: .55; transition: opacity .2s ease .3s; }
+main { opacity: 1; }
 
 /* ------------------------------------------------------- breadcrumbs */
 
@@ -301,6 +390,87 @@ a.crumb:hover, button.crumb:hover { background: var(--hover); color: var(--text)
 .row:first-child { border-top: 0; }
 .row.selected { background: var(--accent-soft); }
 .list-head { min-height: 36px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.list-note { margin: 8px 4px 0; font-size: 13px; }
+
+/* The two switches of the bar: the person's own order, subfolders as a tree. */
+.btn.view-toggle { height: 40px; }
+.view-toggle.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+
+/* The own order: every row has a handle to drag it by. */
+.list.own-order .row { grid-template-columns: 68px 38px minmax(0, 1fr) 110px 150px 44px; }
+.own-order .c-check { align-items: center; justify-content: flex-start; gap: 4px; }
+.own-order .list-head .c-check { padding-left: 32px; }
+.grip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+}
+.grip .ico svg { width: 18px; height: 18px; }
+@media (hover: hover) {
+  .grip:hover { background: var(--hover); color: var(--text); }
+}
+body.dragging, body.dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.row.dragged { opacity: .4; }
+.row.drop-before { box-shadow: inset 0 3px 0 var(--accent); }
+.row.drop-after { box-shadow: inset 0 -3px 0 var(--accent); }
+.drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(320px, 80vw);
+  padding: 6px 12px 6px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgba(18, 26, 44, .22);
+  font-weight: 600;
+  pointer-events: none;
+}
+.drag-ghost .ico.ft svg { width: 22px; height: 22px; }
+.drag-ghost > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Subfolders as a tree: the rows under a folder, shifted by their depth. */
+.sub-row { min-height: 40px; }
+.sub-row .c-name { padding-left: calc((var(--depth) - 1) * 22px); }
+.sub-row .name { font-weight: 400; }
+.ico.ft.sub-ico svg { width: 22px; height: 22px; }
+
+/* Pages of a long folder. */
+.pager { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 10px 0; }
+.pager-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 14px;
+}
+.pager-btn .ico svg { width: 18px; height: 18px; }
+.pager-btn.on { border-color: var(--accent); background: var(--accent); color: #fff; font-weight: 600; }
+.pager-gap { padding: 0 2px; color: var(--muted); }
+.pager-range { margin-left: auto; padding-left: 8px; font-size: 13.5px; color: var(--muted); white-space: nowrap; }
+@media (hover: hover) {
+  .pager-btn:hover:not(:disabled):not(.on) { background: var(--hover); }
+}
 
 .list-head .c-name { align-items: flex-start; }
 .sort-btn {
@@ -607,7 +777,9 @@ video.viewer-media { width: 100%; height: 100%; background: #000; }
 
 @media (max-width: 640px) {
   main { padding: 6px 8px 48px; }
-  .top { padding: 0 6px 0 12px; }
+  .top { padding: 0 6px 0 12px; gap: 4px; }
+  /* The header holds one more button now: the name of the site gives way. */
+  .brand > span:not(.ico) { display: none; }
 
   .row { grid-template-columns: 36px 36px minmax(0, 1fr) 44px; min-height: 60px; padding: 6px 2px 6px 4px; }
   .c-size, .c-date { display: none; }
@@ -631,6 +803,20 @@ video.viewer-media { width: 100%; height: 100%; background: #000; }
   .btn.compact .btn-text { display: none; }
   .btn.compact { width: 44px; height: 44px; padding: 0; }
   .bar .btn:not(.compact) { flex: 1 1 0; height: 44px; }
+  /* Upload keeps its word; the folder button and the two switches are icons. */
+  .bar .btn.view-toggle, .bar .btn.new-folder-btn { flex: none; width: 44px; height: 44px; padding: 0; }
+  .bar .new-folder-btn .btn-text { display: none; }
+  .bar > .grow { display: none; }
+  .bar .btn.primary { min-width: 0; }
+
+  .list.own-order .row { grid-template-columns: 62px 36px minmax(0, 1fr) 44px; }
+  .list.own-order .list-head { grid-template-columns: 62px minmax(0, 1fr) auto auto; }
+  .own-order .list-head .c-check { padding-left: 30px; }
+  .grip { width: 26px; height: 44px; }
+  .sub-row { min-height: 48px; }
+  .sub-row .c-name { padding-left: calc((var(--depth) - 1) * 16px); }
+  .pager-btn { min-width: 40px; height: 40px; }
+  .pager-range { flex: 1 1 100%; margin: 2px 0 0; padding: 0; }
 
   /* Dialogs and menus slide up from the bottom edge. */
   .overlay { align-items: flex-end; padding: 0; }
